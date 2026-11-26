@@ -1,57 +1,53 @@
-import Slip2SureError from "./exception/slip2sure.exception";
-import { FormData, fetch } from "undici";
-import imageType from 'image-type';
-import { randomUUID } from "crypto";
-import { ISlip2SureTruemoney } from "./interface/response/truemoney.interface";
-import { ISlip2SureBankslip } from "./interface/response/bankslip.interface";
+import Slip2SureAPI from "./client.js";
 
-export default class Slip2SureAPI {
-    private readonly API_URL: string = "https://api.slip2sure.com/api/v0"
-    private readonly API_KEY: string;
+export default Slip2SureAPI;
 
-    constructor(api_key: string) {
-        this.API_KEY = api_key
-    }
+// Also exported by name, so `import { Slip2SureAPI }` works and so the error
+// class and codes are reachable at all; previously only the default export
+// existed and callers could not catch the SDK's error type.
+export {
+    default as Slip2SureAPI,
+    VERSION,
+    DEFAULT_BASE_URL,
+    DEFAULT_TIMEOUT,
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRY_BACKOFF,
+} from "./client.js";
+export type { Slip2SureOptions, RequestOptions, FetchLike, Slip2SureBody } from "./client.js";
 
-    async scanTruemoneySlip(raw: Buffer): Promise<ISlip2SureTruemoney> {
-        // Get file extension
-        const ext = await imageType(raw)
-        if (!ext || !ext.mime.startsWith("image/")) throw new Error("Please upload image.")
+export { default as Slip2SureError, ErrorCode } from "./exception/slip2sure.exception.js";
+export type { ErrorCodeValue } from "./exception/slip2sure.exception.js";
 
-        const form = new FormData()
-        form.append("image", new Blob([raw], { type: ext.mime }), `${randomUUID()}.${ext.ext}`)
+export type { ImageInput, DetectedImage } from "./internal/image.js";
 
-        const resp = await fetch(`${this.API_URL}/truemoney/v1/verify`, {
-            method: "POST",
-            body: form,
-            headers: {
-                "x-api-key": this.API_KEY,
-            }
+export { SlipType, TransactionStatus } from "./interface/response/transaction.interface.js";
 
-        });
-        const js = await resp.json() as ISlip2SureTruemoney & { result: string; message: string; }
-        if (resp.status !== 200) {
-            throw new Slip2SureError(js.result, js.message)
-        }
-
-        return js;
-    }
-
-    async scanBankSlipByPayload(payload: string): Promise<ISlip2SureBankslip> {
-        const resp = await fetch(`${this.API_URL}/bank/v0/verifyByPayload`, {
-            method: "POST",
-            body: JSON.stringify({ payload }),
-            headers: {
-                "Content-Type": "application/json",
-                "x-api-key": this.API_KEY,
-            }
-
-        });
-        const js = await resp.json() as ISlip2SureBankslip & { result: string; message: string; }
-        if (resp.status !== 200) {
-            throw new Slip2SureError(js.result, js.message)
-        }
-
-        return js;
-    }
-}
+export type { ISlip2SureResponse, ISlip2SureCredit } from "./interface/response.interface.js";
+export type {
+    ISlip2SureTransactionList,
+    ISlip2SureTransaction,
+    ISlip2SureTransactionParty,
+    ISlip2SureTransactionBank,
+    ISlip2SurePagination,
+    ITransactionListParams,
+    SlipTypeValue,
+    TransactionStatusValue,
+} from "./interface/response/transaction.interface.js";
+export type { ISlip2SureUserCredit } from "./interface/response/user.interface.js";
+export type {
+    ISlip2SureApplication,
+    ISlip2SureApplicationInput,
+    ISlip2SureApiKey,
+} from "./interface/response/application.interface.js";
+export type {
+    ISlip2SureTruemoney,
+    ISlip2SureTruemoneyInfo,
+} from "./interface/response/truemoney.interface.js";
+export type {
+    ISlip2SureBankslip,
+    ISlip2SureBankSlipInfo,
+    ISlip2SureBankSlipAccount,
+    ISlip2SureAccountData,
+    ISlip2SureProxyType,
+    ISlip2SureAccountType,
+} from "./interface/response/bankslip.interface.js";

@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    /* Language and environment */
+    "target": "es2020",
+    "lib": ["es2021"],
+
+    /* Emit */
+    "rootDir": "./src",
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    /* A build with type errors must not produce a shippable dist. */
+    "noEmitOnError": true,
+
+    /* Interop */
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+
+    /* Type checking */
+    "strict": true,
+    "noImplicitAny": false,
+    "skipLibCheck": true
+  },
+  "include": ["src"],
+  "exclude": ["node_modules", "dist", "test"]
+}

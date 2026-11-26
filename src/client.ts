@@ -1,0 +1,714 @@
+import Slip2SureError, { ErrorCode, errorFromBody, bodyExcerpt } from "./exception/slip2sure.exception.js";
+import { detectImage, toBytes, type ImageInput } from "./internal/image.js";
+import { ISlip2SureTruemoney } from "./interface/response/truemoney.interface.js";
+import { ISlip2SureBankslip } from "./interface/response/bankslip.interface.js";
+import {
+    ISlip2SureTransactionList,
+    ITransactionListParams,
+} from "./interface/response/transaction.interface.js";
+import { ISlip2SureUserCredit } from "./interface/response/user.interface.js";
+import {
+    ISlip2SureApiKey,
+    ISlip2SureApplication,
+    ISlip2SureApplicationInput,
+} from "./interface/response/application.interface.js";
+
+/** This SDK's version, reported in the User-Agent header. */
+export const VERSION = "2.0.1";
+
+/** Defaults applied to any option left unset. */
+export const DEFAULT_BASE_URL = "https://api.slip2sure.com/api/v0";
+export const DEFAULT_TIMEOUT = 30_000;
+export const DEFAULT_MAX_RETRIES = 2;
+export const DEFAULT_RETRY_BACKOFF = 500;
+
+/** Caps exponential growth so a retry chain cannot stall a call indefinitely. */
+const MAX_RETRY_BACKOFF = 10_000;
+
+/**
+ * Statuses worth retrying.
+ *
+ * Verification costs credits, so 500 is deliberately excluded: the request may
+ * have been processed and billed before failing, and retrying it could bill
+ * the caller twice. The statuses here all mean the request did not reach or
+ * complete processing.
+ */
+const RETRYABLE_STATUS = new Set([408, 429, 502, 503, 504]);
+
+/** Which credential a request authenticates with. */
+type AuthMode = "api-key" | "user-token";
+
+const MANAGEMENT_PATH = "/management/application";
+
+/**
+ * The `data:image/png;base64,` preamble browsers prepend, which the API does
+ * not accept.
+ */
+const DATA_URL_PREFIX = /^data:[^;,]*(;[^;,]*)*,/;
+
+/** Request bodies this SDK sends. */
+export type Slip2SureBody = FormData | string;
+
+/** The subset of `fetch` this SDK relies on, so any shim can be injected. */
+export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
+
+/** Client-wide configuration. */
+export interface Slip2SureOptions {
+    /**
+     * The User API Token, sent as an `Authorization` bearer token. Required
+     * by the credit and application management endpoints, which the
+     * Application API Key cannot authenticate.
+     */
+    userApiToken?: string;
+    /** Override the API root, for staging or for a local mock. */
+    baseUrl?: string;
+    /**
+     * Milliseconds bounding one whole call including retries. Pass 0 or a
+     * negative number to disable.
+     */
+    timeout?: number;
+    /** How many times a failed request is retried. */
+    maxRetries?: number;
+    /** Base delay in milliseconds for exponential backoff. */
+    retryBackoff?: number;
+    /** A `fetch` implementation to use instead of the global one. */
+    fetch?: FetchLike;
+}
+
+/** Describes one API call. */
+interface RequestSpec {
+    method: string;
+    path: string;
+    query?: URLSearchParams;
+    contentType?: string;
+    /**
+     * Builds the request body. A factory rather than a value so each retry
+     * sends a fresh body; a consumed one cannot be replayed.
+     */
+    body?: () => Slip2SureBody;
+    auth?: AuthMode;
+    /**
+     * Gates automatic retries. Left off for calls whose side effect must not
+     * happen twice, such as creating an application or rotating a key.
+     */
+    retryable?: boolean;
+    /** Permits a success response with no body, as DELETE returns on 204. */
+    allowEmptyBody?: boolean;
+}
+
+/** Per-call configuration. */
+export interface RequestOptions {
+    /** Aborts the call, including any pending retry. */
+    signal?: AbortSignal;
+    /** Overrides the client's timeout for this call only. */
+    timeout?: number;
+}
+
+/**
+ * Client for the Slip2Sure slip verification API.
+ *
+ * ```ts
+ * const client = new Slip2SureAPI("YOUR_API_KEY");
+ * const result = await client.scanBankSlipByPayload("YOUR_QR_CODE");
+ * ```
+ */
+export default class Slip2SureAPI {
+    private readonly apiKey: string;
+    private readonly userApiToken: string;
+    private readonly baseUrl: string;
+    private readonly timeout: number;
+    private readonly maxRetries: number;
+    private readonly retryBackoff: number;
+    private readonly fetchImpl: FetchLike;
+
+    constructor(apiKey: string, options: Slip2SureOptions = {}) {
+        this.apiKey = apiKey;
+        this.userApiToken = options.userApiToken ?? "";
+        this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+        this.timeout = options.timeout ?? DEFAULT_TIMEOUT;
+        this.maxRetries = Math.max(0, options.maxRetries ?? DEFAULT_MAX_RETRIES);
+        this.retryBackoff =
+            options.retryBackoff && options.retryBackoff > 0
+                ? options.retryBackoff
+                : DEFAULT_RETRY_BACKOFF;
+
+        const fetchImpl = options.fetch ?? (globalThis.fetch as FetchLike | undefined);
+        if (!fetchImpl) {
+            throw new Error(
+                "No fetch implementation available. Use Node 18+ or pass options.fetch.",
+            );
+        }
+        this.fetchImpl = fetchImpl;
+    }
+
+    // --- Slip verification -------------------------------------------
+
+    /**
+     * Verifies a TrueMoney Wallet slip image against the v2 endpoint, which
+     * also returns the slip's payload and both parties' names.
+     *
+     * The image must be PNG or JPEG; its format is detected from its contents,
+     * not from a filename.
+     */
+    async scanTruemoneySlip(
+        image: ImageInput,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureTruemoney> {
+        return this.scanImage("/truemoney/v2/verify", image, options);
+    }
+
+    /**
+     * Verifies a TrueMoney Wallet slip image against the v1 endpoint.
+     *
+     * @deprecated Use {@link scanTruemoneySlip}, which calls v2. v1 omits
+     * `payload`, `account_from_name` and `account_to_name`.
+     */
+    async scanTruemoneySlipV1(
+        image: ImageInput,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureTruemoney> {
+        return this.scanImage("/truemoney/v1/verify", image, options);
+    }
+
+    /** Verifies a bank slip from the payload encoded in its QR code. */
+    async scanBankSlipByPayload(
+        payload: string,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureBankslip> {
+        if (!payload) {
+            throw new Slip2SureError(ErrorCode.VALIDATE_ERROR, "payload is empty");
+        }
+        return this.scanPayload("/bank/v0/verifyByPayload", payload, options);
+    }
+
+    /**
+     * Verifies a bank slip from its image, for when the QR code has not been
+     * decoded yet.
+     *
+     * The image must be PNG or JPEG.
+     */
+    async scanBankSlipByFile(
+        image: ImageInput,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureBankslip> {
+        return this.scanImage("/bank/v0/verifyByFile", image, options);
+    }
+
+    /**
+     * Verifies a bank slip from a base64 encoded image.
+     *
+     * A `data:image/png;base64,` prefix is stripped if present, since the API
+     * expects the bare encoding.
+     */
+    async scanBankSlipByBase64(
+        encoded: string,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureBankslip> {
+        const payload = encoded.trim().replace(DATA_URL_PREFIX, "").trim();
+        if (!payload) {
+            throw new Slip2SureError(
+                ErrorCode.VALIDATE_ERROR,
+                "base64 image is empty",
+            );
+        }
+        return this.scanPayload("/bank/v0/verifyByBase64", payload, options);
+    }
+
+    /**
+     * Verifies a bank slip by base64 encoding `image` for the caller.
+     *
+     * Prefer {@link scanBankSlipByFile}, which uploads the bytes directly and
+     * avoids the roughly one third size increase of base64. This exists for
+     * callers whose infrastructure cannot send multipart bodies.
+     */
+    async scanBankSlipByImage(
+        image: ImageInput,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureBankslip> {
+        const bytes = this.validateImage(image);
+        return this.scanBankSlipByBase64(encodeBase64(bytes), options);
+    }
+
+    // --- Transactions -------------------------------------------------
+
+    /** Lists the application's verification history. */
+    async getAllTransactions(
+        params: ITransactionListParams = {},
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureTransactionList> {
+        const query = new URLSearchParams();
+        // Compared against undefined rather than truthiness so page 0, a real
+        // page, is still sent.
+        if (params.page !== undefined) query.set("page", String(params.page));
+        if (params.size !== undefined) query.set("size", String(params.size));
+        if (params.from !== undefined) query.set("from", formatTime(params.from));
+        if (params.to !== undefined) query.set("to", formatTime(params.to));
+        if (params.paid_at !== undefined) {
+            query.set("paid_at", formatTime(params.paid_at));
+        }
+        if (params.slip_type !== undefined) query.set("slip_type", params.slip_type);
+        if (params.status !== undefined) query.set("status", params.status);
+
+        return this.request<ISlip2SureTransactionList>(
+            {
+                method: "GET",
+                path: "/transaction/getAllTransactions",
+                query,
+                retryable: true,
+            },
+            options,
+        );
+    }
+
+    // --- User ---------------------------------------------------------
+
+    /**
+     * Returns the account's remaining credit.
+     *
+     * Authenticates with the User API Token, so the client needs
+     * `userApiToken`. The Application API Key was accepted here until
+     * 3 October 2026 and no longer is.
+     */
+    async getUserCredit(options: RequestOptions = {}): Promise<ISlip2SureUserCredit> {
+        // The API sends the balance as a string, so parse it for the caller.
+        const raw = await this.request<{ credit: string | number }>(
+            { method: "GET", path: "/user/credit", auth: "user-token", retryable: true },
+            options,
+        );
+        const credit = Number(raw.credit);
+        if (!Number.isFinite(credit)) {
+            throw new Slip2SureError(
+                ErrorCode.UNKNOWN_ERROR,
+                `credit is not a number: ${JSON.stringify(raw.credit)}`,
+            );
+        }
+        return { credit };
+    }
+
+    // --- Application management ---------------------------------------
+    //
+    // Every method below authenticates with the User API Token; the
+    // Application API Key cannot authenticate them.
+
+    /** Lists the user's active applications. */
+    async getApplications(
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureApplication[]> {
+        return this.request<ISlip2SureApplication[]>(
+            { method: "GET", path: MANAGEMENT_PATH, auth: "user-token", retryable: true },
+            options,
+        );
+    }
+
+    /** Returns one application by ID. */
+    async getApplication(
+        appId: string,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureApplication> {
+        return this.request<ISlip2SureApplication>(
+            {
+                method: "GET",
+                path: applicationPath(appId),
+                auth: "user-token",
+                retryable: true,
+            },
+            options,
+        );
+    }
+
+    /**
+     * Creates an application and returns it with its API key.
+     *
+     * The API key is returned in full only here, so store it before
+     * discarding the result. This call is never retried automatically,
+     * because a retried gateway error could create a second application.
+     */
+    async createApplication(
+        input: ISlip2SureApplicationInput,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureApplication> {
+        return this.request<ISlip2SureApplication>(
+            {
+                method: "POST",
+                path: MANAGEMENT_PATH,
+                body: applicationBody(input),
+                contentType: "application/json",
+                auth: "user-token",
+            },
+            options,
+        );
+    }
+
+    /** Replaces an application's name, description and IP whitelist. */
+    async updateApplication(
+        appId: string,
+        input: ISlip2SureApplicationInput,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureApplication> {
+        return this.request<ISlip2SureApplication>(
+            {
+                method: "PUT",
+                path: applicationPath(appId),
+                body: applicationBody(input),
+                contentType: "application/json",
+                auth: "user-token",
+            },
+            options,
+        );
+    }
+
+    /** Deletes an application. It cannot be undone through the API. */
+    async deleteApplication(appId: string, options: RequestOptions = {}): Promise<void> {
+        // The API answers 204 with no body on success.
+        await this.request<null>(
+            {
+                method: "DELETE",
+                path: applicationPath(appId),
+                auth: "user-token",
+                allowEmptyBody: true,
+            },
+            options,
+        );
+    }
+
+    /** Returns an application's current API key. */
+    async getApplicationApiKey(
+        appId: string,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureApiKey> {
+        return this.request<ISlip2SureApiKey>(
+            {
+                method: "GET",
+                path: applicationPath(appId, "/api_key"),
+                auth: "user-token",
+                retryable: true,
+            },
+            options,
+        );
+    }
+
+    /**
+     * Issues a new API key and invalidates the old one immediately. The new
+     * key is returned in full only here.
+     *
+     * This call is never retried automatically: a retried gateway error could
+     * rotate the key twice and discard the key the first attempt returned.
+     */
+    async rotateApplicationApiKey(
+        appId: string,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureApiKey> {
+        return this.request<ISlip2SureApiKey>(
+            {
+                method: "POST",
+                path: applicationPath(appId, "/api_key/rotate"),
+                auth: "user-token",
+            },
+            options,
+        );
+    }
+
+    // --- Internals ----------------------------------------------------
+
+    /** Rejects anything that is not a non-empty PNG or JPEG. */
+    private validateImage(image: ImageInput): Uint8Array {
+        const bytes = toBytes(image);
+        if (bytes.byteLength === 0) {
+            throw new Slip2SureError(ErrorCode.FILE_REQUIRED, "image is empty");
+        }
+        if (!detectImage(bytes)) {
+            throw new Slip2SureError(
+                ErrorCode.FILE_NOT_SUPPORTED,
+                "file not supported (PNG/JPEG only)",
+            );
+        }
+        return bytes;
+    }
+
+    /** Uploads an image to a verification endpoint. */
+    private async scanImage<T>(
+        path: string,
+        image: ImageInput,
+        options: RequestOptions,
+    ): Promise<T> {
+        const bytes = this.validateImage(image);
+        const detected = detectImage(bytes)!;
+
+        return this.request<T>(
+            {
+                method: "POST",
+                path,
+                // Rebuilt per attempt so a retry sends a fresh body rather
+                // than one the previous attempt already consumed.
+                body: () => {
+                    const form = new FormData();
+                    form.append(
+                        "image",
+                        new Blob([bytes], { type: detected.mime }),
+                        `${randomFilename()}.${detected.ext}`,
+                    );
+                    return form;
+                },
+                retryable: true,
+            },
+            options,
+        );
+    }
+
+    /** Posts a JSON `{ payload }` body to a verification endpoint. */
+    private async scanPayload<T>(
+        path: string,
+        payload: string,
+        options: RequestOptions,
+    ): Promise<T> {
+        const body = JSON.stringify({ payload });
+        return this.request<T>(
+            {
+                method: "POST",
+                path,
+                body: () => body,
+                contentType: "application/json",
+                retryable: true,
+            },
+            options,
+        );
+    }
+
+    /** Sends a request, retrying transient failures, and parses its JSON. */
+    private async request<T>(spec: RequestSpec, options: RequestOptions): Promise<T> {
+        this.checkAuth(spec.auth ?? "api-key");
+
+        const query = spec.query?.toString();
+        const url = `${this.baseUrl}${spec.path}${query ? `?${query}` : ""}`;
+        const timeout = options.timeout ?? this.timeout;
+        const deadline = timeout > 0 ? Date.now() + timeout : undefined;
+        // Retries are opt-in per call, so a request whose side effect must
+        // not happen twice is never replayed behind the caller's back.
+        const maxRetries = spec.retryable ? this.maxRetries : 0;
+
+        let lastError: Slip2SureError | undefined;
+        let retryAfter = 0;
+
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            if (attempt > 0) {
+                const delay = this.backoffFor(attempt, retryAfter);
+                if (deadline !== undefined && Date.now() + delay > deadline) break;
+                await sleep(delay, options.signal);
+            }
+            retryAfter = 0;
+
+            const remaining = deadline === undefined ? undefined : deadline - Date.now();
+            if (remaining !== undefined && remaining <= 0) break;
+
+            const isLast = attempt === maxRetries;
+            const headers: Record<string, string> = {
+                Accept: "application/json",
+                "User-Agent": `slip2sure-js/${VERSION}`,
+            };
+            if (spec.auth === "user-token") {
+                headers["Authorization"] = `Bearer ${this.userApiToken}`;
+            } else {
+                headers["x-api-key"] = this.apiKey;
+            }
+            if (spec.contentType) headers["Content-Type"] = spec.contentType;
+
+            const { signal, dispose } = combineSignals(options.signal, remaining);
+
+            let response: Response;
+            let raw: string;
+            try {
+                response = await this.fetchImpl(url, {
+                    method: spec.method,
+                    body: spec.body?.(),
+                    headers,
+                    signal,
+                });
+                raw = await response.text();
+            } catch (cause) {
+                // A caller-initiated abort is their decision, never something
+                // to retry around.
+                if (options.signal?.aborted) throw cause;
+
+                const error = new Slip2SureError(
+                    ErrorCode.UNKNOWN_ERROR,
+                    `request failed: ${describe(cause)}`,
+                );
+                if (isLast) throw error;
+                lastError = error;
+                continue;
+            } finally {
+                dispose();
+            }
+
+            if (!response.ok) {
+                const error = errorFromBody(raw, response.status);
+                if (isLast || !RETRYABLE_STATUS.has(response.status)) throw error;
+                lastError = error;
+                retryAfter = parseRetryAfter(response.headers.get("Retry-After"));
+                continue;
+            }
+
+            if (spec.allowEmptyBody && raw.trim() === "") return null as T;
+
+            try {
+                return JSON.parse(raw) as T;
+            } catch {
+                throw new Slip2SureError(
+                    ErrorCode.UNKNOWN_ERROR,
+                    bodyExcerpt(raw, response.status),
+                    response.status,
+                );
+            }
+        }
+
+        throw (
+            lastError ??
+            new Slip2SureError(ErrorCode.UNKNOWN_ERROR, "request failed: timed out")
+        );
+    }
+
+    /**
+     * Fails locally when the credential a call needs is not configured, so a
+     * missing token does not surface as an opaque 401.
+     */
+    private checkAuth(auth: AuthMode): void {
+        if (auth === "user-token") {
+            if (!this.userApiToken) {
+                throw new Slip2SureError(
+                    ErrorCode.UNAUTHORIZED,
+                    "no User API Token configured; pass options.userApiToken",
+                );
+            }
+            return;
+        }
+        if (!this.apiKey) {
+            throw new Slip2SureError(
+                ErrorCode.UNAUTHORIZED,
+                "no Application API Key configured",
+            );
+        }
+    }
+
+    /** Delay before an attempt, honouring a server Retry-After hint. */
+    private backoffFor(attempt: number, retryAfter: number): number {
+        if (retryAfter > 0) return Math.min(retryAfter, MAX_RETRY_BACKOFF);
+
+        const backoff = Math.min(
+            this.retryBackoff * 2 ** (attempt - 1),
+            MAX_RETRY_BACKOFF,
+        );
+        // Full jitter, so concurrent clients retrying after the same outage do
+        // not line up into a second thundering herd.
+        return backoff / 2 + Math.random() * (backoff / 2);
+    }
+}
+
+/** Builds a management path, rejecting an empty or path-bearing ID. */
+function applicationPath(appId: string, suffix = ""): string {
+    if (!appId) {
+        throw new Slip2SureError(ErrorCode.VALIDATE_ERROR, "application ID is empty");
+    }
+    if (appId.includes("/")) {
+        throw new Slip2SureError(
+            ErrorCode.VALIDATE_ERROR,
+            "application ID must not contain '/'",
+        );
+    }
+    return `${MANAGEMENT_PATH}/${encodeURIComponent(appId)}${suffix}`;
+}
+
+/** Serialises an application body, defaulting the optional fields. */
+function applicationBody(input: ISlip2SureApplicationInput): () => string {
+    const body = JSON.stringify({
+        name: input.name,
+        description: input.description ?? "",
+        whitelist_ips: input.whitelist_ips ?? [],
+    });
+    return () => body;
+}
+
+/** Renders a filter timestamp as ISO 8601. */
+function formatTime(value: Date | string): string {
+    return value instanceof Date ? value.toISOString() : value;
+}
+
+/** Base64-encodes bytes without assuming a Node Buffer is available. */
+function encodeBase64(bytes: Uint8Array): string {
+    const nodeBuffer = (globalThis as { Buffer?: { from(b: Uint8Array): { toString(enc: string): string } } })
+        .Buffer;
+    if (nodeBuffer) return nodeBuffer.from(bytes).toString("base64");
+
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary);
+}
+
+/** A collision-resistant upload filename, without requiring `crypto`. */
+function randomFilename(): string {
+    const webcrypto = globalThis.crypto as { randomUUID?: () => string } | undefined;
+    const uuid = webcrypto?.randomUUID?.();
+    if (uuid) return uuid;
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Combines a caller's signal with a timeout into one signal.
+ *
+ * Written by hand rather than with `AbortSignal.any`, which needs Node 20.3,
+ * so the SDK keeps working on Node 18. The returned `dispose` must be called
+ * to clear the timer and listener.
+ */
+function combineSignals(
+    signal: AbortSignal | undefined,
+    timeout: number | undefined,
+): { signal: AbortSignal; dispose: () => void } {
+    const controller = new AbortController();
+    const onAbort = () => controller.abort(signal?.reason);
+
+    if (signal) {
+        if (signal.aborted) controller.abort(signal.reason);
+        else signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const timer =
+        timeout !== undefined && timeout > 0
+            ? setTimeout(() => controller.abort(new Error("timeout")), timeout)
+            : undefined;
+
+    return {
+        signal: controller.signal,
+        dispose: () => {
+            if (timer) clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+        },
+    };
+}
+
+/** Waits for `ms`, rejecting early if `signal` aborts. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal?.reason ?? new Error("aborted"));
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        if (signal?.aborted) return onAbort();
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+/** Reads a Retry-After header given as a delay in seconds. */
+function parseRetryAfter(value: string | null): number {
+    if (!value) return 0;
+    const seconds = Number(value.trim());
+    if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+    return seconds * 1000;
+}
+
+function describe(cause: unknown): string {
+    return cause instanceof Error ? cause.message : String(cause);
+}

@@ -1,34 +1,45 @@
 # Slip2Sure JS
-SDK สำหรับเชื่อมต่อกับระบบ [Slip2Sure](https://slip2sure.com) Service. (NodeJS)
+SDK for integrating with the [Slip2Sure](https://slip2sure.com) slip verification service. (NodeJS)
 
-หากต้องการอ่าน API Document สามารถอ่านได้ที่
-- [API Document (Truemoney)](https://app.slip2sure.com/user/api/docs/truemoney)
-- [API Document (Bank slip)](https://app.slip2sure.com/user/api/docs/bankslip)
-- [Error code](https://app.slip2sure.com/user/api/docs/errorcode)
+For the full API documentation, see:
+- [API documentation index](https://app.slip2sure.com/user/api/docs)
+- [Authentication](https://app.slip2sure.com/user/api/docs/authenticate) — Application API Key vs User API Token
+- [TrueMoney slip](https://app.slip2sure.com/user/api/docs/truemoney/by-image)
+- Bank slip — [by payload](https://app.slip2sure.com/user/api/docs/bankslip/by-payload), [by image](https://app.slip2sure.com/user/api/docs/bankslip/by-image), [by base64](https://app.slip2sure.com/user/api/docs/bankslip/by-base64)
+- [Transactions](https://app.slip2sure.com/user/api/docs/transaction/get-all-transaction)
+- [Credit balance](https://app.slip2sure.com/user/api/docs/user/credit-remaining)
+- [Application management](https://app.slip2sure.com/user/api/docs/application/get-all-application)
+- [Error codes](https://app.slip2sure.com/user/api/docs/errorcode)
 
 ## Install
 ```sh
-npm i git+https://github.com/Slip2Sure/slip2sure-js
-yarn add git+https://github.com/Slip2Sure/slip2sure-js
-pnpm add git+https://github.com/Slip2Sure/slip2sure-js
+npm i slip2sure-js
+yarn add slip2sure-js
+pnpm add slip2sure-js
 ```
 
-## Example 
+Requires Node 18 or newer. The package has no runtime dependencies, ships its
+own TypeScript declarations, and works from both ES modules and CommonJS:
+
+```js
+import { Slip2SureAPI } from "slip2sure-js"      // ESM
+const { Slip2SureAPI } = require("slip2sure-js")  // CommonJS
+```
+
+## Example
 ### Truemoney
 ```js
-import Slip2SureAPI from "slip2sure-js"
+import { Slip2SureAPI } from "slip2sure-js"
 import fs from "fs"
 
-async function main(){
-    // Load file
-    const file = fs.readFileSync("FILE_PATH") // Or you can use expressJS (Mutler,express-fileupload) for integration
+async function main() {
+    // Or you can use expressJS (Multer, express-fileupload) for integration
+    const file = fs.readFileSync("FILE_PATH")
 
-    // Init Slip2Sure API
     const client = new Slip2SureAPI("YOUR_API_KEY")
-    // Request it
     const result = await client.scanTruemoneySlip(file)
 
-    console.log(`Response data: `, result)
+    console.log(result.info.amount, result.info.paid_at)
 }
 
 main()
@@ -36,20 +47,205 @@ main()
 
 ### Bank Slip
 ```js
-import Slip2SureAPI from "./src"
+import { Slip2SureAPI } from "slip2sure-js"
 
-async function main(){
-    // Init Slip2Sure API
-     const client = new Slip2SureAPI("YOUR_API_KEY")
-    // Request it
+async function main() {
+    const client = new Slip2SureAPI("YOUR_API_KEY")
     const result = await client.scanBankSlipByPayload("YOUR_QR_CODE")
 
-    console.log(`Response data: `, result)
+    console.log(result.info.amount, result.info.sender.displayName)
 }
 
 main()
 ```
 
+The default export is still the client class, so `import Slip2SureAPI from
+"slip2sure-js"` keeps working.
+
+## Endpoints
+
+### Slip verification — needs the Application API Key
+
+| Method | API |
+| --- | --- |
+| `scanTruemoneySlip(image, opts?)` | `POST /truemoney/v2/verify` |
+| `scanTruemoneySlipV1(image, opts?)` | `POST /truemoney/v1/verify` (deprecated) |
+| `scanBankSlipByPayload(payload, opts?)` | `POST /bank/v0/verifyByPayload` |
+| `scanBankSlipByFile(image, opts?)` | `POST /bank/v0/verifyByFile` |
+| `scanBankSlipByBase64(encoded, opts?)` | `POST /bank/v0/verifyByBase64` |
+| `scanBankSlipByImage(image, opts?)` | same, base64 encoding the image for you |
+| `getAllTransactions(params?, opts?)` | `GET /transaction/getAllTransactions` |
+
+### Account and management — needs the User API Token
+
+| Method | API |
+| --- | --- |
+| `getUserCredit(opts?)` | `GET /user/credit` |
+| `getApplications(opts?)` | `GET /management/application` |
+| `getApplication(appId, opts?)` | `GET /management/application/:id` |
+| `createApplication(input, opts?)` | `POST /management/application` |
+| `updateApplication(appId, input, opts?)` | `PUT /management/application/:id` |
+| `deleteApplication(appId, opts?)` | `DELETE /management/application/:id` |
+| `getApplicationApiKey(appId, opts?)` | `GET /management/application/:id/api_key` |
+| `rotateApplicationApiKey(appId, opts?)` | `POST /management/application/:id/api_key/rotate` |
+
+The two credentials are different things: the Application API Key verifies
+slips, and the User API Token manages applications and reads your credit.
+Configure both if you use both.
+
+```ts
+const client = new Slip2SureAPI("YOUR_API_KEY", {
+    userApiToken: "YOUR_USER_API_TOKEN",
+})
+```
+
+### Bank slip from an image
+
+```ts
+const result = await client.scanBankSlipByFile(fs.readFileSync("FILE_PATH"))
+```
+
+### Transaction history
+
+```ts
+import { SlipType, TransactionStatus } from "slip2sure-js"
+
+const page = await client.getAllTransactions({
+    page: 0,
+    size: 50,
+    status: TransactionStatus.COMPLETED,
+    slip_type: SlipType.BANK_SLIP_VERIFY,
+})
+for (const item of page.items) {
+    console.log(item.id, item.amount, item.status)
+}
+console.log("last page:", page.pagination.is_end_page)
+```
+
+`from`, `to` and `paid_at` accept a `Date` or an ISO 8601 string. Page 0 is a
+real page, so passing `page: 0` still sends the filter.
+
+### Credit and applications
+
+```ts
+const { credit } = await client.getUserCredit()  // a number, parsed from the
+                                                 // API's string
+
+const app = await client.createApplication({
+    name: "My store",
+    whitelist_ips: ["203.0.113.10"],             // ["*"] allows every IP
+})
+// app.api_key is returned in full only here, so store it now.
+```
+
+## Configuration
+
+```ts
+const client = new Slip2SureAPI("YOUR_API_KEY", {
+    userApiToken: "",     // needed by the credit and management endpoints
+    baseUrl: "https://api.slip2sure.com/api/v0",
+    timeout: 30_000,      // ms for the whole call, retries included; 0 disables
+    maxRetries: 2,        // 0 disables
+    retryBackoff: 500,    // base delay for exponential backoff
+    fetch: myFetch,       // your own fetch implementation
+})
+```
+
+Each call takes per-request options too, so one slip can be cancelled or given
+its own deadline:
+
+```ts
+const controller = new AbortController()
+const result = await client.scanBankSlipByPayload("YOUR_QR_CODE", {
+    signal: controller.signal,
+    timeout: 5_000,
+})
+```
+
+### Retries
+
+Transient failures are retried with exponential backoff and full jitter, and a
+`Retry-After` response header is honoured when present.
+
+Only `408`, `429`, `502`, `503` and `504` are retried, along with connection
+errors. `500` is deliberately **not** retried: verification costs credit, and a
+request that failed after being processed could otherwise be billed twice.
+
+`createApplication` and `rotateApplicationApiKey` are never retried at all,
+whatever the status: a retried gateway error could create a second application
+or rotate the key twice and discard the key the first attempt returned.
+
+## Error handling
+
+Every API failure is a `Slip2SureError` carrying `.code`, `.serverMessage` and
+`.statusCode`:
+
+```ts
+import { Slip2SureAPI, Slip2SureError, ErrorCode } from "slip2sure-js"
+
+try {
+    const result = await client.scanBankSlipByPayload("YOUR_QR_CODE")
+} catch (error) {
+    if (error instanceof Slip2SureError) {
+        switch (error.code) {
+            case ErrorCode.CREDIT_INSUFFIENCT:
+                break // out of credit
+            case ErrorCode.SLIP_NOT_EXIST:
+                break // not a real slip
+            default:
+                console.log(error.code, error.serverMessage, error.statusCode)
+        }
+    }
+}
+```
+
+`ErrorCode` carries every documented code, including the four v1 did not
+define: `IP_NOT_ALLOWED`, `SLIP_QRCODE_NOT_EXIST`, `SLIP_BBL_PENDING` and
+`TRANSACTION_NOT_EXIST`. A code this SDK predates still arrives intact in
+`error.code` rather than being flattened to `UNKNOWN_ERROR`.
+
+`SLIP_BBL_PENDING` is worth handling on its own: Bangkok Bank returns it for a
+few minutes after a transfer, and the same slip succeeds on a later attempt.
+
+## Migrating from v1
+
+- **The package now ships type declarations.** `declaration` was never enabled,
+  so v1 published no `.d.ts` at all and every import resolved to `any`.
+- **`Slip2SureError` and `ErrorCode` are exported.** v1 exported only the
+  default class, so there was no way to catch the SDK's own error type.
+- **`image-type` and `undici` are gone.** `image-type` v5 is ESM-only and the
+  package compiled to CommonJS, so `require`ing it threw `ERR_REQUIRE_ESM` on
+  Node below 22.12. Image detection is now built in and the package has no
+  runtime dependencies.
+- **`postinstall` became `prepare`.** v1 ran `tsc` on every consumer install,
+  which fails wherever TypeScript is not a dependency.
+- **`proxy.type` and `account.type` were swapped.** `proxy` is the PromptPay
+  proxy (`NATID`, `MSISDN`, `EWALLETID`, `BILLERID`) and `account` is the bank
+  account (`BANKAC`); v1 had the two unions the wrong way round.
+- **Nullable fields are typed as nullable.** `ref1`, `ref2`, `ref3`,
+  `paidLocalCurrency`, `countryCode`, `toMerchantId` and both account `type` and
+  `value` fields can be `null`.
+- **`ISlip2SureBankSlipAccount` gained `name`.** The Python SDK already
+  modelled it, so some responses carry it, but it is not in the public bank
+  slip docs; it is typed `string | null` and will simply be null when absent.
+- **`scanTruemoneySlip` now calls the v2 endpoint**, which also returns
+  `info.payload`, `info.account_from_name` and `info.account_to_name`. The v1
+  endpoint is still reachable as `scanTruemoneySlipV1`.
+- **Non-PNG/JPEG uploads now fail locally** with `FILE_NOT_SUPPORTED`.
+- **There is now a 30 second default timeout.** v1 had none, so a hung
+  connection blocked forever.
+
+Interfaces and nested types are exported by name as well, so a response shape
+can be referenced directly:
+
+```ts
+import type { ISlip2SureBankslip, ISlip2SureProxyType } from "slip2sure-js"
+```
+
+## Tests
+```sh
+npm test
+```
 
 ## LICENSE
 [MIT](./LICENSE)

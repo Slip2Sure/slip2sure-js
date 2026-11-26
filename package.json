@@ -1,22 +1,71 @@
 {
   "name": "slip2sure-js",
-  "version": "1.0.0",
-  "description": "SDK for integration NodeJS",
-  "main": "dist/index.js",
-  "scripts": {
-    "tsc": "tsc",
-    "postinstall": "npm run tsc"
-  },
-  "keywords": [],
-  "author": "Slip2Sure",
+  "version": "2.0.1",
+  "description": "Node.js SDK for the Slip2Sure slip verification API (Thai bank slips and TrueMoney Wallet)",
+  "keywords": [
+    "slip2sure",
+    "slip",
+    "slipverify",
+    "slipverification",
+    "slip-verification",
+    "promptpay",
+    "truemoney",
+    "bank-slip",
+    "thailand",
+    "api",
+    "sdk"
+  ],
   "license": "MIT",
+  "author": "Slip2Sure",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Slip2Sure/slip2sure-js.git"
+  },
+  "homepage": "https://github.com/Slip2Sure/slip2sure-js#readme",
+  "bugs": {
+    "url": "https://github.com/Slip2Sure/slip2sure-js/issues"
+  },
+  "main": "dist/cjs/index.js",
+  "module": "dist/esm/index.js",
+  "types": "dist/cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "npm run clean && tsc -p tsconfig.json && tsc -p tsconfig.esm.json && node scripts/stamp-module-type.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
   "devDependencies": {
     "@types/node": "^22.13.4",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3"
-  },
-  "dependencies": {
-    "image-type": "^5.2.0",
-    "undici": "^7.3.0"
   }
 }

@@ -1,0 +1,11 @@
+{
+  /* ES module build. Needed so that `import Slip2SureAPI from "slip2sure-js"`
+     gets the class itself: Node's CJS interop hands an ESM consumer the whole
+     module.exports object as the default, which is not a constructor. */
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "outDir": "./dist/esm"
+  }
+}
