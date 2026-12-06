@@ -16,6 +16,8 @@ export const ErrorCode = {
     FILE_TOO_LARGE: "FILE_TOO_LARGE",
     FILE_NOT_SUPPORTED: "FILE_NOT_SUPPORTED",
     SLIP_NOT_EXIST: "SLIP_NOT_EXIST",
+    /** Auto-detect: the QR code is neither a bank slip nor a TrueMoney slip. */
+    SLIP_INVALID: "SLIP_INVALID",
     SLIP_QRCODE_NOT_EXIST: "SLIP_QRCODE_NOT_EXIST",
     SLIP_BBL_PENDING: "SLIP_BBL_PENDING",
     TRANSACTION_NOT_EXIST: "TRANSACTION_NOT_EXIST",

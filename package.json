@@ -1,6 +1,6 @@
 {
   "name": "slip2sure-js",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "Node.js SDK for the Slip2Sure slip verification API (Thai bank slips and TrueMoney Wallet)",
   "keywords": [
     "slip2sure",

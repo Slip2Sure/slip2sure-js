@@ -8,6 +8,7 @@ import { after, describe, it } from "node:test";
 import Slip2SureAPI, {
     ErrorCode,
     Slip2SureError,
+    SlipKind,
     SlipType,
     TransactionStatus,
 } from "../src/index";
@@ -478,5 +479,70 @@ describe("error codes added in 2.0", () => {
                 },
             );
         }
+    });
+});
+
+describe("auto-detect slip", () => {
+    const DETECTED_BANK = { kind: "bank", ...BANK_OK };
+    const DETECTED_TMN = { kind: "truemoney", ...TRUEMONEY_V2_OK };
+
+    it("uploads a file to /slip/v1/verifyByFile and narrows a bank slip", async () => {
+        const { url, seen } = await serve((_req, res) => json(res, 200, DETECTED_BANK));
+        const result = await client(url).scanSlipByFile(PNG);
+
+        assert.equal(seen.method, "POST");
+        assert.equal(seen.path, "/slip/v1/verifyByFile");
+        assert.match(seen.body ?? "", /name="image"/);
+        assert.equal(result.kind, SlipKind.BANK);
+        if (result.kind !== SlipKind.BANK) throw new Error("unreachable");
+        assert.equal(result.info.transRef, "R1");
+        assert.equal(result.credit.usage, 1);
+    });
+
+    it("sends a payload and narrows a TrueMoney slip", async () => {
+        const { url, seen } = await serve((_req, res) => json(res, 200, DETECTED_TMN));
+        const result = await client(url).scanSlipByPayload("QR");
+
+        assert.equal(seen.path, "/slip/v1/verifyByPayload");
+        assert.deepEqual(JSON.parse(seen.body ?? "{}"), { payload: "QR" });
+        assert.equal(result.kind, SlipKind.TRUEMONEY);
+        if (result.kind !== SlipKind.TRUEMONEY) throw new Error("unreachable");
+        assert.equal(result.info.account_from_name, "นายสหกิจ สม***");
+    });
+
+    it("sends base64, strips a data URL prefix and encodes images", async () => {
+        const { url, seen } = await serve((_req, res) => json(res, 200, DETECTED_BANK));
+        const api = client(url);
+
+        await api.scanSlipByBase64("data:image/jpeg;base64,QUJD");
+        assert.equal(seen.path, "/slip/v1/verifyByBase64");
+        assert.deepEqual(JSON.parse(seen.body ?? "{}"), { payload: "QUJD" });
+
+        await api.scanSlipByImage(PNG);
+        assert.equal(seen.path, "/slip/v1/verifyByBase64");
+        assert.equal(JSON.parse(seen.body ?? "{}").payload, PNG.toString("base64"));
+    });
+
+    it("rejects empty input before calling the API", async () => {
+        const api = client("http://127.0.0.1:9");
+        await assert.rejects(
+            () => api.scanSlipByPayload(""),
+            (error: Slip2SureError) => error.code === ErrorCode.VALIDATE_ERROR,
+        );
+        await assert.rejects(
+            () => api.scanSlipByBase64("  "),
+            (error: Slip2SureError) => error.code === ErrorCode.VALIDATE_ERROR,
+        );
+    });
+
+    it("surfaces SLIP_INVALID for a slip that is neither type", async () => {
+        const { url } = await serve((_req, res) =>
+            json(res, 400, { result: "SLIP_INVALID", message: "Slip invalid." }),
+        );
+        await assert.rejects(
+            () => client(url).scanSlipByPayload("NOT-A-SLIP"),
+            (error: Slip2SureError) =>
+                error.code === ErrorCode.SLIP_INVALID && error.statusCode === 400,
+        );
     });
 });

@@ -2,6 +2,7 @@ import Slip2SureError, { ErrorCode, errorFromBody, bodyExcerpt } from "./excepti
 import { detectImage, toBytes, type ImageInput } from "./internal/image.js";
 import { ISlip2SureTruemoney } from "./interface/response/truemoney.interface.js";
 import { ISlip2SureBankslip } from "./interface/response/bankslip.interface.js";
+import { ISlip2SureSlip } from "./interface/response/slip.interface.js";
 import {
     ISlip2SureTransactionList,
     ITransactionListParams,
@@ -14,7 +15,7 @@ import {
 } from "./interface/response/application.interface.js";
 
 /** This SDK's version, reported in the User-Agent header. */
-export const VERSION = "2.0.1";
+export const VERSION = "2.1.0";
 
 /** Defaults applied to any option left unset. */
 export const DEFAULT_BASE_URL = "https://api.slip2sure.com/api/v0";
@@ -227,6 +228,67 @@ export default class Slip2SureAPI {
     ): Promise<ISlip2SureBankslip> {
         const bytes = this.validateImage(image);
         return this.scanBankSlipByBase64(encodeBase64(bytes), options);
+    }
+
+    // --- Auto-detect slip ---------------------------------------------
+    //
+    // The API reads the slip's QR code and decides whether it is a bank slip
+    // or a TrueMoney Wallet slip, billing the credit for whichever it is.
+    // Check `kind` on the result to narrow `info`.
+
+    /** Verifies a bank or TrueMoney slip from the payload encoded in its QR code. */
+    async scanSlipByPayload(
+        payload: string,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureSlip> {
+        if (!payload) {
+            throw new Slip2SureError(ErrorCode.VALIDATE_ERROR, "payload is empty");
+        }
+        return this.scanPayload("/slip/v1/verifyByPayload", payload, options);
+    }
+
+    /**
+     * Verifies a bank or TrueMoney slip from its image.
+     *
+     * The image must be PNG or JPEG.
+     */
+    async scanSlipByFile(
+        image: ImageInput,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureSlip> {
+        return this.scanImage("/slip/v1/verifyByFile", image, options);
+    }
+
+    /**
+     * Verifies a bank or TrueMoney slip from a base64 encoded image.
+     *
+     * A `data:image/png;base64,` prefix is stripped if present.
+     */
+    async scanSlipByBase64(
+        encoded: string,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureSlip> {
+        const payload = encoded.trim().replace(DATA_URL_PREFIX, "").trim();
+        if (!payload) {
+            throw new Slip2SureError(
+                ErrorCode.VALIDATE_ERROR,
+                "base64 image is empty",
+            );
+        }
+        return this.scanPayload("/slip/v1/verifyByBase64", payload, options);
+    }
+
+    /**
+     * Verifies a bank or TrueMoney slip by base64 encoding `image` for the
+     * caller. Prefer {@link scanSlipByFile} unless multipart bodies are not an
+     * option.
+     */
+    async scanSlipByImage(
+        image: ImageInput,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureSlip> {
+        const bytes = this.validateImage(image);
+        return this.scanSlipByBase64(encodeBase64(bytes), options);
     }
 
     // --- Transactions -------------------------------------------------
