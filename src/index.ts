@@ -21,6 +21,7 @@ export type { ErrorCodeValue } from "./exception/slip2sure.exception.js";
 export type { ImageInput, DetectedImage } from "./internal/image.js";
 
 export { SlipType, TransactionStatus } from "./interface/response/transaction.interface.js";
+export { SlipKind } from "./interface/response/slip.interface.js";
 
 export type { ISlip2SureResponse, ISlip2SureCredit } from "./interface/response.interface.js";
 export type {
@@ -51,3 +52,9 @@ export type {
     ISlip2SureProxyType,
     ISlip2SureAccountType,
 } from "./interface/response/bankslip.interface.js";
+export type {
+    ISlip2SureSlip,
+    ISlip2SureDetectedBankSlip,
+    ISlip2SureDetectedTruemoneySlip,
+    SlipKindValue,
+} from "./interface/response/slip.interface.js";

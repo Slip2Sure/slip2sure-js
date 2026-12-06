@@ -5,6 +5,7 @@ For the full API documentation, see:
 - [API documentation index](https://app.slip2sure.com/user/api/docs)
 - [Authentication](https://app.slip2sure.com/user/api/docs/authenticate) — Application API Key vs User API Token
 - [TrueMoney slip](https://app.slip2sure.com/user/api/docs/truemoney/by-image)
+- [Auto-detect slip](https://docs.slip2sure.com/api/verify-slip-by-file) — bank or TrueMoney, detected for you
 - Bank slip — [by payload](https://app.slip2sure.com/user/api/docs/bankslip/by-payload), [by image](https://app.slip2sure.com/user/api/docs/bankslip/by-image), [by base64](https://app.slip2sure.com/user/api/docs/bankslip/by-base64)
 - [Transactions](https://app.slip2sure.com/user/api/docs/transaction/get-all-transaction)
 - [Credit balance](https://app.slip2sure.com/user/api/docs/user/credit-remaining)
@@ -59,6 +60,27 @@ async function main() {
 main()
 ```
 
+### Any slip (auto-detect)
+Don't know whether the customer sent a bank slip or a TrueMoney slip? Let the
+API read the QR code and tell you. `kind` says which it found and narrows
+`info` to that slip's shape; credit is charged for the detected type.
+
+```ts
+import { Slip2SureAPI, SlipKind } from "slip2sure-js"
+import fs from "fs"
+
+const client = new Slip2SureAPI("YOUR_API_KEY")
+const result = await client.scanSlipByFile(fs.readFileSync("FILE_PATH"))
+
+if (result.kind === SlipKind.BANK) {
+    console.log("bank", result.info.amount, result.info.sender.displayName)
+} else {
+    console.log("truemoney", result.info.amount, result.info.account_from_name)
+}
+```
+
+A QR code that is neither type is rejected with `ErrorCode.SLIP_INVALID`.
+
 The default export is still the client class, so `import Slip2SureAPI from
 "slip2sure-js"` keeps working.
 
@@ -74,6 +96,10 @@ The default export is still the client class, so `import Slip2SureAPI from
 | `scanBankSlipByFile(image, opts?)` | `POST /bank/v0/verifyByFile` |
 | `scanBankSlipByBase64(encoded, opts?)` | `POST /bank/v0/verifyByBase64` |
 | `scanBankSlipByImage(image, opts?)` | same, base64 encoding the image for you |
+| `scanSlipByFile(image, opts?)` | `POST /slip/v1/verifyByFile` (auto-detect) |
+| `scanSlipByPayload(payload, opts?)` | `POST /slip/v1/verifyByPayload` (auto-detect) |
+| `scanSlipByBase64(encoded, opts?)` | `POST /slip/v1/verifyByBase64` (auto-detect) |
+| `scanSlipByImage(image, opts?)` | same, base64 encoding the image for you |
 | `getAllTransactions(params?, opts?)` | `GET /transaction/getAllTransactions` |
 
 ### Account and management — needs the User API Token
