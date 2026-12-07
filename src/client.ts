@@ -414,7 +414,10 @@ export default class Slip2SureAPI {
         );
     }
 
-    /** Replaces an application's name, description and IP whitelist. */
+    /**
+     * Replaces an application's name, description and IP whitelist, and its
+     * API version when `api_version` is given.
+     */
     async updateApplication(
         appId: string,
         input: ISlip2SureApplicationInput,
@@ -699,6 +702,7 @@ function applicationBody(input: ISlip2SureApplicationInput): () => string {
         name: input.name,
         description: input.description ?? "",
         whitelist_ips: input.whitelist_ips ?? [],
+        ...(input.api_version ? { api_version: input.api_version } : {}),
     });
     return () => body;
 }

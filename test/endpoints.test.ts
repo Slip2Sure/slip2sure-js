@@ -185,6 +185,7 @@ const APP_OK = {
     description: "",
     usage: 50,
     whitelist_ips: ["203.0.113.10"],
+    api_version: "2026-12-08",
     created_at: "2025-02-14T16:14:30.322Z",
     updated_at: "2025-02-14T16:14:30.322Z",
 };
@@ -377,6 +378,7 @@ describe("application management", () => {
         assert.equal(apps.length, 1);
         assert.equal(apps[0].id, "app-1");
         assert.deepEqual(apps[0].whitelist_ips, ["203.0.113.10"]);
+        assert.equal(apps[0].api_version, "2026-12-08");
         assert.equal(seen.auth, "Bearer USER_TOKEN");
 
         const app = await api.getApplication("app-1");
@@ -399,6 +401,11 @@ describe("application management", () => {
         await api.updateApplication("app-1", { name: "My store stop (V3)" });
         assert.equal(seen.method, "PUT");
         assert.equal(seen.path, "/management/application/app-1");
+        // api_version is sent only when given (left out = unchanged).
+        assert.equal("api_version" in JSON.parse(seen.body ?? "{}"), false);
+
+        await api.updateApplication("app-1", { name: "V4", api_version: "2025-02-07" });
+        assert.equal(JSON.parse(seen.body ?? "{}").api_version, "2025-02-07");
 
         const key = await api.getApplicationApiKey("app-1");
         assert.equal(key.api_key, "NEW_KEY");

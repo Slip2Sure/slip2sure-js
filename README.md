@@ -185,6 +185,11 @@ does not depend on the version set on the application. Pass
 `apiVersion: "2025-02-07"` to keep the old error names. See
 [API versions](https://docs.slip2sure.com/api-versions).
 
+The version an application uses for requests *without* the header (other
+clients, curl) is its `api_version`: returned by `getApplications()` /
+`getApplication()` and set with `createApplication({ ..., api_version })` or
+`updateApplication(id, { ..., api_version })`.
+
 Each call takes per-request options too, so one slip can be cancelled or given
 its own deadline:
 
