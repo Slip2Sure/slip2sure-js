@@ -6,6 +6,7 @@ import { AddressInfo } from "node:net";
 import { after, describe, it } from "node:test";
 
 import Slip2SureAPI, {
+    API_VERSION,
     ErrorCode,
     Slip2SureError,
     SlipKind,
@@ -25,6 +26,7 @@ interface Seen {
     query?: URLSearchParams;
     auth?: string;
     apiKey?: string;
+    apiVersion?: string;
     body?: string;
 }
 
@@ -37,6 +39,7 @@ async function serve(handler: Handler): Promise<{ url: string; seen: Seen }> {
         seen.query = parsed.searchParams;
         seen.auth = req.headers.authorization;
         seen.apiKey = req.headers["x-api-key"] as string | undefined;
+        seen.apiVersion = req.headers["x-api-version"] as string | undefined;
         void (async () => {
             const chunks: Buffer[] = [];
             for await (const chunk of req) chunks.push(chunk as Buffer);
@@ -182,6 +185,7 @@ const APP_OK = {
     description: "",
     usage: 50,
     whitelist_ips: ["203.0.113.10"],
+    api_version: "2026-12-08",
     created_at: "2025-02-14T16:14:30.322Z",
     updated_at: "2025-02-14T16:14:30.322Z",
 };
@@ -374,6 +378,7 @@ describe("application management", () => {
         assert.equal(apps.length, 1);
         assert.equal(apps[0].id, "app-1");
         assert.deepEqual(apps[0].whitelist_ips, ["203.0.113.10"]);
+        assert.equal(apps[0].api_version, "2026-12-08");
         assert.equal(seen.auth, "Bearer USER_TOKEN");
 
         const app = await api.getApplication("app-1");
@@ -396,6 +401,11 @@ describe("application management", () => {
         await api.updateApplication("app-1", { name: "My store stop (V3)" });
         assert.equal(seen.method, "PUT");
         assert.equal(seen.path, "/management/application/app-1");
+        // api_version is sent only when given (left out = unchanged).
+        assert.equal("api_version" in JSON.parse(seen.body ?? "{}"), false);
+
+        await api.updateApplication("app-1", { name: "V4", api_version: "2025-02-07" });
+        assert.equal(JSON.parse(seen.body ?? "{}").api_version, "2025-02-07");
 
         const key = await api.getApplicationApiKey("app-1");
         assert.equal(key.api_key, "NEW_KEY");
@@ -544,5 +554,96 @@ describe("auto-detect slip", () => {
             (error: Slip2SureError) =>
                 error.code === ErrorCode.SLIP_INVALID && error.statusCode === 400,
         );
+    });
+});
+
+describe("API version 2026-12-08", () => {
+    const PENDING = {
+        result: "SLIP_PENDING",
+        message: "The bank / TrueMoney has not confirmed this transfer yet. Please retry after 95 seconds.",
+        bank_code: "002",
+        charged: false,
+        retry_after: 95,
+        next_check_at: "2026-12-07T07:03:00.000Z",
+        checks_left: 5,
+    };
+
+    it("sends x-api-version on API key and User API Token calls", async () => {
+        assert.equal(API_VERSION, "2026-12-08");
+        const { url, seen } = await serve((_req, res) => json(res, 200, BANK_OK));
+        await client(url).scanBankSlipByPayload("QR");
+        assert.equal(seen.apiVersion, "2026-12-08");
+
+        const user = await serve((_req, res) => json(res, 200, { credit: "1.00" }));
+        await client(user.url, { userApiToken: "TOKEN" }).getUserCredit();
+        assert.equal(user.seen.apiVersion, "2026-12-08");
+    });
+
+    it("lets a client pin another version", async () => {
+        const { url, seen } = await serve((_req, res) => json(res, 200, BANK_OK));
+        await client(url, { apiVersion: "2025-02-07" }).scanBankSlipByPayload("QR");
+        assert.equal(seen.apiVersion, "2025-02-07");
+    });
+
+    it("SLIP_PENDING carries retryAfter and the pending details, and is not retried", async () => {
+        let calls = 0;
+        const { url } = await serve((_req, res) => {
+            calls++;
+            res.setHeader("Retry-After", "95");
+            res.setHeader("x-api-version", "2026-12-08");
+            json(res, 404, PENDING);
+        });
+        await assert.rejects(
+            () => client(url).scanBankSlipByPayload("QR"),
+            (error: Slip2SureError) => {
+                assert.equal(error.code, ErrorCode.SLIP_PENDING);
+                assert.ok(error.isPending());
+                assert.ok(error.is(ErrorCode.SLIP_BBL_PENDING));
+                assert.equal(error.retryAfter, 95);
+                assert.equal(error.apiVersion, "2026-12-08");
+                assert.deepEqual(error.details, {
+                    bank_code: "002",
+                    charged: false,
+                    retry_after: 95,
+                    next_check_at: "2026-12-07T07:03:00.000Z",
+                    checks_left: 5,
+                });
+                return true;
+            },
+        );
+        assert.equal(calls, 1);
+    });
+
+    it("takes retryAfter from the header when the body has none", async () => {
+        const { url } = await serve((_req, res) => {
+            res.setHeader("Retry-After", "30");
+            json(res, 404, { result: "SLIP_BBL_PENDING", message: "m" });
+        });
+        await assert.rejects(
+            () => client(url, { apiVersion: "2025-02-07" }).scanBankSlipByPayload("QR"),
+            (error: Slip2SureError) => {
+                assert.ok(error.isPending());
+                assert.ok(error.is(ErrorCode.SLIP_PENDING));
+                assert.equal(error.retryAfter, 30);
+                return true;
+            },
+        );
+    });
+
+    it("old and new credit codes match each other", async () => {
+        for (const code of ["CREDIT_INSUFFICIENT", "CREDIT_INSUFFIENCT"]) {
+            const { url } = await serve((_req, res) => json(res, 402, { result: code, message: "m" }));
+            await assert.rejects(
+                () => client(url).scanBankSlipByPayload("QR"),
+                (error: Slip2SureError) => {
+                    assert.equal(error.code, code);
+                    assert.ok(error.is(ErrorCode.CREDIT_INSUFFICIENT));
+                    assert.ok(error.is(ErrorCode.CREDIT_INSUFFIENCT));
+                    assert.ok(!error.isPending());
+                    assert.equal(error.retryAfter, undefined);
+                    return true;
+                },
+            );
+        }
     });
 });

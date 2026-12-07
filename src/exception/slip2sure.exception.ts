@@ -3,7 +3,10 @@
  *
  * Documented at https://app.slip2sure.com/user/api/docs/errorcode
  *
- * `CREDIT_INSUFFIENCT` keeps the misspelling the API actually sends.
+ * The names follow API version `2026-12-08`, which this SDK requests. The
+ * `2025-02-07` names (`SLIP_BBL_PENDING`, `CREDIT_INSUFFIENCT`) stay for
+ * clients pinned to that version; {@link Slip2SureError.is} treats each old
+ * name and its new one as the same code.
  */
 export const ErrorCode = {
     INVALID_HEADER: "INVALID_HEADER",
@@ -11,6 +14,8 @@ export const ErrorCode = {
     IP_NOT_ALLOWED: "IP_NOT_ALLOWED",
     VALIDATE_ERROR: "VALIDATE_ERROR",
     APPLICATION_LOCKED: "APPLICATION_LOCKED",
+    CREDIT_INSUFFICIENT: "CREDIT_INSUFFICIENT",
+    /** @deprecated API version `2025-02-07` name of {@link ErrorCode.CREDIT_INSUFFICIENT}. */
     CREDIT_INSUFFIENCT: "CREDIT_INSUFFIENCT",
     FILE_REQUIRED: "FILE_REQUIRED",
     FILE_TOO_LARGE: "FILE_TOO_LARGE",
@@ -19,6 +24,12 @@ export const ErrorCode = {
     /** Auto-detect: the QR code is neither a bank slip nor a TrueMoney slip. */
     SLIP_INVALID: "SLIP_INVALID",
     SLIP_QRCODE_NOT_EXIST: "SLIP_QRCODE_NOT_EXIST",
+    /**
+     * The bank or TrueMoney has not confirmed the transfer yet. Retry the same
+     * slip after {@link Slip2SureError.retryAfter} seconds; the SDK does not.
+     */
+    SLIP_PENDING: "SLIP_PENDING",
+    /** @deprecated API version `2025-02-07` name of {@link ErrorCode.SLIP_PENDING}. */
     SLIP_BBL_PENDING: "SLIP_BBL_PENDING",
     TRANSACTION_NOT_EXIST: "TRANSACTION_NOT_EXIST",
     SERVER_ERROR: "SERVER_ERROR",
@@ -29,6 +40,27 @@ export const ErrorCode = {
 
 /** A known Slip2Sure error code. */
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
+
+/** Codes renamed between API versions: old name → current name. */
+const RENAMED: Record<string, string> = {
+    [ErrorCode.SLIP_BBL_PENDING]: ErrorCode.SLIP_PENDING,
+    [ErrorCode.CREDIT_INSUFFIENCT]: ErrorCode.CREDIT_INSUFFICIENT,
+};
+
+/** The current name of a code, whichever API version sent it. */
+export function canonicalCode(code: string): string {
+    return RENAMED[code] ?? code;
+}
+
+/** What else the response carried, besides `result` and `message`. */
+export interface ErrorResponseInfo {
+    /** Every other field of the error body (`retry_after`, `checks_left`, ...). */
+    details?: Record<string, unknown>;
+    /** The `Retry-After` response header, used when the body has no `retry_after`. */
+    retryAfterHeader?: string | null;
+    /** The `x-api-version` response header. */
+    apiVersion?: string | null;
+}
 
 /**
  * An error returned by the Slip2Sure API.
@@ -49,8 +81,21 @@ export default class Slip2SureError extends Error {
     readonly errorMessage: string;
     /** The raw message from the API, without the `[CODE]` prefix. */
     readonly serverMessage: string;
+    /**
+     * Every other field of the error body. For `SLIP_PENDING`: `charged`,
+     * `retry_after`, `next_check_at`, `checks_left` and, for bank slips,
+     * `bank_code`.
+     */
+    readonly details: Record<string, unknown>;
+    /**
+     * Seconds to wait before retrying, from the body's `retry_after` or the
+     * `Retry-After` header; `undefined` when the API gave neither.
+     */
+    readonly retryAfter?: number;
+    /** The API version that answered (`x-api-version` response header). */
+    readonly apiVersion?: string;
 
-    constructor(result: string, message: string, statusCode?: number) {
+    constructor(result: string, message: string, statusCode?: number, info: ErrorResponseInfo = {}) {
         super(`[${result}] ${message}`);
         this.name = "Slip2SureError";
         this.code = result;
@@ -58,16 +103,34 @@ export default class Slip2SureError extends Error {
         this.serverMessage = message;
         this.errorCode = result;
         this.errorMessage = message;
+        this.details = info.details ?? {};
+        this.retryAfter = retryAfterSeconds(this.details.retry_after, info.retryAfterHeader);
+        this.apiVersion = info.apiVersion ?? undefined;
 
         // Without this, `instanceof` fails whenever the class is downlevelled
         // past native classes, because extending a built-in loses the chain.
         Object.setPrototypeOf(this, new.target.prototype);
     }
 
-    /** Whether this error carries the given code. */
+    /**
+     * Whether this error carries the given code. A code renamed between API
+     * versions matches under either name, so `is(ErrorCode.SLIP_PENDING)` and
+     * `is(ErrorCode.SLIP_BBL_PENDING)` agree.
+     */
     is(code: string): boolean {
-        return this.code === code;
+        return canonicalCode(this.code) === canonicalCode(code);
     }
+
+    /** Whether the bank or TrueMoney has not confirmed the slip yet (retry later). */
+    isPending(): boolean {
+        return this.is(ErrorCode.SLIP_PENDING);
+    }
+}
+
+function retryAfterSeconds(body: unknown, header: string | null | undefined): number | undefined {
+    if (typeof body === "number" && Number.isFinite(body) && body >= 0) return body;
+    if (header && /^\d+$/.test(header.trim())) return Number(header.trim());
+    return undefined;
 }
 
 /**
@@ -77,7 +140,11 @@ export default class Slip2SureError extends Error {
  * expected JSON envelope, which is what a proxy serving an HTML error page
  * returns.
  */
-export function errorFromBody(raw: string, statusCode: number): Slip2SureError {
+export function errorFromBody(
+    raw: string,
+    statusCode: number,
+    headers?: { get(name: string): string | null },
+): Slip2SureError {
     let parsed: unknown;
     try {
         parsed = JSON.parse(raw);
@@ -99,7 +166,12 @@ export function errorFromBody(raw: string, statusCode: number): Slip2SureError {
     }
 
     const message = typeof body.message === "string" ? body.message : "";
-    return new Slip2SureError(body.result, message, statusCode);
+    const { result, message: _message, ...details } = body as Record<string, unknown>;
+    return new Slip2SureError(body.result, message, statusCode, {
+        details,
+        retryAfterHeader: headers?.get("Retry-After"),
+        apiVersion: headers?.get("x-api-version"),
+    });
 }
 
 /** Describes a body that is not a Slip2Sure envelope, keeping an excerpt. */

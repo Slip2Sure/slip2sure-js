@@ -10,6 +10,12 @@ export interface ISlip2SureApplication {
      * allows every IP.
      */
     whitelist_ips: string[];
+    /**
+     * The API version used for this application's requests that send no
+     * `x-api-version` header (this SDK always sends one). Missing from API
+     * servers older than versioning.
+     */
+    api_version?: string;
     /** ISO 8601 timestamp. */
     created_at: string;
     /** ISO 8601 timestamp. */
@@ -27,6 +33,11 @@ export interface ISlip2SureApplicationInput {
     description?: string;
     /** Use `["*"]` to allow every IP. */
     whitelist_ips?: string[];
+    /**
+     * The API version for requests without `x-api-version`, e.g.
+     * `"2026-12-08"`. Left out: the latest on create, unchanged on update.
+     */
+    api_version?: string;
 }
 
 /** An application's API key. */

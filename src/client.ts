@@ -15,7 +15,13 @@ import {
 } from "./interface/response/application.interface.js";
 
 /** This SDK's version, reported in the User-Agent header. */
-export const VERSION = "2.1.0";
+export const VERSION = "2.2.0";
+
+/**
+ * The API version this SDK is written for, sent as `x-api-version` on every
+ * request. https://docs.slip2sure.com/api-versions
+ */
+export const API_VERSION = "2026-12-08";
 
 /** Defaults applied to any option left unset. */
 export const DEFAULT_BASE_URL = "https://api.slip2sure.com/api/v0";
@@ -74,6 +80,11 @@ export interface Slip2SureOptions {
     retryBackoff?: number;
     /** A `fetch` implementation to use instead of the global one. */
     fetch?: FetchLike;
+    /**
+     * The API version to request (`x-api-version`). Defaults to
+     * {@link API_VERSION}; pass `"2025-02-07"` to keep the old error names.
+     */
+    apiVersion?: string;
 }
 
 /** Describes one API call. */
@@ -121,10 +132,12 @@ export default class Slip2SureAPI {
     private readonly maxRetries: number;
     private readonly retryBackoff: number;
     private readonly fetchImpl: FetchLike;
+    private readonly apiVersion: string;
 
     constructor(apiKey: string, options: Slip2SureOptions = {}) {
         this.apiKey = apiKey;
         this.userApiToken = options.userApiToken ?? "";
+        this.apiVersion = options.apiVersion ?? API_VERSION;
         this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
         this.timeout = options.timeout ?? DEFAULT_TIMEOUT;
         this.maxRetries = Math.max(0, options.maxRetries ?? DEFAULT_MAX_RETRIES);
@@ -401,7 +414,10 @@ export default class Slip2SureAPI {
         );
     }
 
-    /** Replaces an application's name, description and IP whitelist. */
+    /**
+     * Replaces an application's name, description and IP whitelist, and its
+     * API version when `api_version` is given.
+     */
     async updateApplication(
         appId: string,
         input: ISlip2SureApplicationInput,
@@ -566,6 +582,7 @@ export default class Slip2SureAPI {
             const headers: Record<string, string> = {
                 Accept: "application/json",
                 "User-Agent": `slip2sure-js/${VERSION}`,
+                "x-api-version": this.apiVersion,
             };
             if (spec.auth === "user-token") {
                 headers["Authorization"] = `Bearer ${this.userApiToken}`;
@@ -603,7 +620,7 @@ export default class Slip2SureAPI {
             }
 
             if (!response.ok) {
-                const error = errorFromBody(raw, response.status);
+                const error = errorFromBody(raw, response.status, response.headers);
                 if (isLast || !RETRYABLE_STATUS.has(response.status)) throw error;
                 lastError = error;
                 retryAfter = parseRetryAfter(response.headers.get("Retry-After"));
@@ -685,6 +702,7 @@ function applicationBody(input: ISlip2SureApplicationInput): () => string {
         name: input.name,
         description: input.description ?? "",
         whitelist_ips: input.whitelist_ips ?? [],
+        ...(input.api_version ? { api_version: input.api_version } : {}),
     });
     return () => body;
 }

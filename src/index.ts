@@ -8,6 +8,7 @@ export default Slip2SureAPI;
 export {
     default as Slip2SureAPI,
     VERSION,
+    API_VERSION,
     DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT,
     DEFAULT_MAX_RETRIES,
@@ -15,8 +16,8 @@ export {
 } from "./client.js";
 export type { Slip2SureOptions, RequestOptions, FetchLike, Slip2SureBody } from "./client.js";
 
-export { default as Slip2SureError, ErrorCode } from "./exception/slip2sure.exception.js";
-export type { ErrorCodeValue } from "./exception/slip2sure.exception.js";
+export { default as Slip2SureError, ErrorCode, canonicalCode } from "./exception/slip2sure.exception.js";
+export type { ErrorCodeValue, ErrorResponseInfo } from "./exception/slip2sure.exception.js";
 
 export type { ImageInput, DetectedImage } from "./internal/image.js";
 
