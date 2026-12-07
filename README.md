@@ -174,8 +174,16 @@ const client = new Slip2SureAPI("YOUR_API_KEY", {
     maxRetries: 2,        // 0 disables
     retryBackoff: 500,    // base delay for exponential backoff
     fetch: myFetch,       // your own fetch implementation
+    apiVersion: "2026-12-08", // x-api-version; the default is API_VERSION
 })
 ```
+
+### API version
+
+Every request sends `x-api-version: 2026-12-08` (`API_VERSION`), so the answer
+does not depend on the version set on the application. Pass
+`apiVersion: "2025-02-07"` to keep the old error names. See
+[API versions](https://docs.slip2sure.com/api-versions).
 
 Each call takes per-request options too, so one slip can be cancelled or given
 its own deadline:
@@ -214,8 +222,11 @@ try {
 } catch (error) {
     if (error instanceof Slip2SureError) {
         switch (error.code) {
-            case ErrorCode.CREDIT_INSUFFIENCT:
+            case ErrorCode.CREDIT_INSUFFICIENT:
                 break // out of credit
+            case ErrorCode.SLIP_PENDING:
+                // not confirmed yet: retry the same slip after error.retryAfter seconds
+                break
             case ErrorCode.SLIP_NOT_EXIST:
                 break // not a real slip
             default:
@@ -225,13 +236,19 @@ try {
 }
 ```
 
-`ErrorCode` carries every documented code, including the four v1 did not
-define: `IP_NOT_ALLOWED`, `SLIP_QRCODE_NOT_EXIST`, `SLIP_BBL_PENDING` and
-`TRANSACTION_NOT_EXIST`. A code this SDK predates still arrives intact in
-`error.code` rather than being flattened to `UNKNOWN_ERROR`.
+`ErrorCode` carries every documented code. A code this SDK predates still
+arrives intact in `error.code` rather than being flattened to `UNKNOWN_ERROR`.
 
-`SLIP_BBL_PENDING` is worth handling on its own: Bangkok Bank returns it for a
-few minutes after a transfer, and the same slip succeeds on a later attempt.
+API version `2026-12-08` renamed two codes: `SLIP_BBL_PENDING` → `SLIP_PENDING`
+and `CREDIT_INSUFFIENCT` → `CREDIT_INSUFFICIENT`. `error.is()` matches either
+name, so `error.is(ErrorCode.SLIP_PENDING)` also catches the old one; a
+`switch` on `error.code` sees the name the API sent.
+
+`SLIP_PENDING` (HTTP 404) is worth handling on its own: the bank or TrueMoney
+has not confirmed the transfer yet, and the same slip succeeds on a later
+attempt. The SDK does not retry it. Wait `error.retryAfter` seconds and send it
+again; `error.details` holds `charged`, `next_check_at`, `checks_left` and, for
+bank slips, `bank_code`. `error.isPending()` is a shortcut.
 
 ## Migrating from v1
 
