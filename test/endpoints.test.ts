@@ -8,6 +8,9 @@ import { after, describe, it } from "node:test";
 import Slip2SureAPI, {
     API_VERSION,
     ErrorCode,
+    QrKind,
+    QrOutput,
+    QrType,
     Slip2SureError,
     SlipKind,
     SlipType,
@@ -555,6 +558,242 @@ describe("auto-detect slip", () => {
                 error.code === ErrorCode.SLIP_INVALID && error.statusCode === 400,
         );
     });
+});
+
+describe("include_names", () => {
+    const DETECTED_TMN = { kind: "truemoney", ...TRUEMONEY_V2_OK };
+
+    it("is left out unless the caller sets it", async () => {
+        const { url, seen } = await serve((_req, res) => json(res, 200, DETECTED_TMN));
+        const api = client(url);
+
+        await api.scanSlipByFile(PNG);
+        assert.doesNotMatch(seen.body ?? "", /include_names/);
+
+        await api.scanSlipByBase64("QUJD");
+        assert.deepEqual(JSON.parse(seen.body ?? "{}"), { payload: "QUJD" });
+    });
+
+    it("is sent as a form field and as a JSON boolean", async () => {
+        const { url, seen } = await serve((_req, res) => json(res, 200, DETECTED_TMN));
+        const api = client(url);
+
+        await api.scanSlipByFile(PNG, { includeNames: false });
+        assert.match(seen.body ?? "", /name="include_names"\r\n\r\nfalse\r\n/);
+
+        await api.scanSlipByBase64("QUJD", { includeNames: false });
+        assert.deepEqual(JSON.parse(seen.body ?? "{}"), {
+            payload: "QUJD",
+            include_names: false,
+        });
+
+        await api.scanSlipByImage(PNG, { includeNames: true });
+        assert.equal(JSON.parse(seen.body ?? "{}").include_names, true);
+    });
+});
+
+describe("receiving QR codes", () => {
+    const QR_OK = {
+        payload: "00020101021229370016A000000677010111011300668123456785802TH5303764540515.006304ABCD",
+        kind: "PROMPTPAY_PHONE",
+        amount: "150.00",
+        target: "0812345678",
+    };
+
+    it("posts the input to /qr/v1/generate and reads the free quota", async () => {
+        const { url, seen } = await serve((_req, res) => {
+            res.setHeader("x-qr-free-remaining", "97");
+            json(res, 200, { ...QR_OK, image: "data:image/png;base64,iVBOR" });
+        });
+        const result = await client(url).generateQr({
+            type: QrType.PROMPTPAY,
+            data: { phone: "0812345678" },
+            amount: 150,
+            output: QrOutput.BASE64,
+        });
+
+        assert.equal(seen.method, "POST");
+        assert.equal(seen.path, "/qr/v1/generate");
+        assert.equal(seen.apiKey, "KEY");
+        assert.deepEqual(JSON.parse(seen.body ?? "{}"), {
+            type: "PROMPTPAY",
+            data: { phone: "0812345678" },
+            amount: 150,
+            output: "base64",
+        });
+        assert.equal(result.kind, QrKind.PROMPTPAY_PHONE);
+        assert.equal(result.amount, "150.00");
+        assert.equal(result.image, "data:image/png;base64,iVBOR");
+        assert.equal(result.free_remaining, 97);
+    });
+
+    it("omits unset fields and free_remaining when the header is absent", async () => {
+        const { url, seen } = await serve((_req, res) =>
+            json(res, 200, { ...QR_OK, amount: null, kind: "TRUEMONEY" }),
+        );
+        const result = await client(url).generateQr({
+            type: QrType.TRUEMONEY,
+            data: { phone: "0812345678", message: "thanks" },
+        });
+
+        assert.deepEqual(JSON.parse(seen.body ?? "{}"), {
+            type: "TRUEMONEY",
+            data: { phone: "0812345678", message: "thanks" },
+        });
+        assert.equal(result.amount, null);
+        assert.equal("free_remaining" in result, false);
+    });
+
+    it("base64 encodes a CLONE image given as bytes", async () => {
+        const { url, seen } = await serve((_req, res) =>
+            json(res, 200, { ...QR_OK, source_payload: "ORIGINAL" }),
+        );
+        const result = await client(url).generateQr({
+            type: QrType.CLONE,
+            data: { image: PNG },
+            amount: "150.00",
+        });
+
+        const body = JSON.parse(seen.body ?? "{}");
+        assert.equal(body.data.image, `data:image/png;base64,${PNG.toString("base64")}`);
+        assert.equal(body.amount, "150.00");
+        assert.equal(result.source_payload, "ORIGINAL");
+    });
+
+    it("rejects a CLONE image that is not PNG or JPEG before calling the API", async () => {
+        await assert.rejects(
+            () =>
+                client("http://127.0.0.1:9").generateQr({
+                    type: QrType.CLONE,
+                    data: { image: Buffer.from("GIF89a") },
+                }),
+            (error: Slip2SureError) => error.code === ErrorCode.FILE_NOT_SUPPORTED,
+        );
+    });
+
+    it("returns PNG bytes and the payload header from generateQrPng", async () => {
+        const { url, seen } = await serve((req, res) => {
+            assert.match(String(req.headers.accept), /image\/png/);
+            res.statusCode = 200;
+            res.setHeader("Content-Type", "image/png");
+            res.setHeader("x-qr-payload", "QRTEXT");
+            res.end(PNG);
+        });
+        const result = await client(url).generateQrPng({
+            type: QrType.KSHOP,
+            data: { shop_id: "KB000000000001" },
+            size: 256,
+        });
+
+        assert.deepEqual(JSON.parse(seen.body ?? "{}"), {
+            type: "KSHOP",
+            data: { shop_id: "KB000000000001" },
+            output: "png",
+            size: 256,
+        });
+        assert.deepEqual(Buffer.from(result.png), PNG);
+        assert.equal(result.payload, "QRTEXT");
+    });
+
+    it("parses a JSON error from generateQrPng", async () => {
+        const { url } = await serve((_req, res) =>
+            json(res, 402, {
+                result: "QR_FREE_LIMIT_REACHED",
+                message: "Free QR limit reached.",
+                limit: 100,
+                reset_at: "2026-12-13T17:00:00.000Z",
+            }),
+        );
+        await assert.rejects(
+            () => client(url).generateQrPng({ type: QrType.PROMPTPAY, data: { phone: "0812345678" } }),
+            (error: Slip2SureError) =>
+                error.is(ErrorCode.QR_FREE_LIMIT_REACHED) &&
+                error.statusCode === 402 &&
+                error.details.limit === 100,
+        );
+    });
+
+    it("does not retry a url output, but retries other outputs", async () => {
+        let calls = 0;
+        const { url } = await serve((_req, res) => {
+            calls++;
+            json(res, 503, { result: "SERVICE_ERROR", message: "down" });
+        });
+        const api = client(url, { maxRetries: 2 });
+
+        await assert.rejects(() =>
+            api.generateQr({ type: QrType.PROMPTPAY, data: { phone: "1" }, output: QrOutput.URL }),
+        );
+        assert.equal(calls, 1);
+
+        calls = 0;
+        await assert.rejects(() =>
+            api.generateQr({ type: QrType.PROMPTPAY, data: { phone: "1" } }),
+        );
+        assert.equal(calls, 3);
+    });
+
+    it("surfaces RATE_LIMITED with retry_after once retries run out", async () => {
+        const { url } = await serve((_req, res) => {
+            res.setHeader("Retry-After", "0");
+            json(res, 429, { result: "RATE_LIMITED", message: "Slow down.", retry_after: 12 });
+        });
+        await assert.rejects(
+            () => client(url, { maxRetries: 0 }).generateQr({ type: QrType.PROMPTPAY, data: {} }),
+            (error: Slip2SureError) => error.is(ErrorCode.RATE_LIMITED) && error.retryAfter === 12,
+        );
+    });
+
+    it("closes a link with DELETE /qr/v1/{id}", async () => {
+        const { url, seen } = await serve((_req, res) =>
+            json(res, 200, { id: "8bVxq3KdT2m", disabled: true }),
+        );
+        const result = await client(url).disableQrLink("8bVxq3KdT2m");
+
+        assert.equal(seen.method, "DELETE");
+        assert.equal(seen.path, "/qr/v1/8bVxq3KdT2m");
+        assert.deepEqual(result, { id: "8bVxq3KdT2m", disabled: true });
+    });
+
+    it("rejects an empty or path-bearing link ID before calling the API", async () => {
+        const api = client("http://127.0.0.1:9");
+        for (const id of ["", "a/b"]) {
+            await assert.rejects(
+                () => api.disableQrLink(id),
+                (error: Slip2SureError) => error.code === ErrorCode.VALIDATE_ERROR,
+            );
+        }
+    });
+
+    it("surfaces QR_NOT_EXIST", async () => {
+        const { url } = await serve((_req, res) =>
+            json(res, 404, { result: "QR_NOT_EXIST", message: "QR not exist." }),
+        );
+        await assert.rejects(
+            () => client(url).disableQrLink("missing"),
+            (error: Slip2SureError) => error.is(ErrorCode.QR_NOT_EXIST) && error.statusCode === 404,
+        );
+    });
+});
+
+describe("post-paid account errors", () => {
+    for (const [code, status] of [
+        ["ACCOUNT_SUSPENDED", 403],
+        ["CREDIT_LIMIT_REACHED", 402],
+    ] as const) {
+        it(`surfaces ${code} without retrying`, async () => {
+            let calls = 0;
+            const { url } = await serve((_req, res) => {
+                calls++;
+                json(res, status, { result: code, message: "m" });
+            });
+            await assert.rejects(
+                () => client(url).scanSlipByPayload("QR"),
+                (error: Slip2SureError) => error.is(ErrorCode[code]) && error.statusCode === status,
+            );
+            assert.equal(calls, 1);
+        });
+    }
 });
 
 describe("API version 2026-12-08", () => {

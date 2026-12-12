@@ -1,7 +1,7 @@
 /**
  * Slip2Sure error codes, as returned in a response's `result` field.
  *
- * Documented at https://app.slip2sure.com/user/api/docs/errorcode
+ * Documented at https://docs.slip2sure.com/error-codes
  *
  * The names follow API version `2026-12-08`, which this SDK requests. The
  * `2025-02-07` names (`SLIP_BBL_PENDING`, `CREDIT_INSUFFIENCT`) stay for
@@ -14,9 +14,18 @@ export const ErrorCode = {
     IP_NOT_ALLOWED: "IP_NOT_ALLOWED",
     VALIDATE_ERROR: "VALIDATE_ERROR",
     APPLICATION_LOCKED: "APPLICATION_LOCKED",
+    APPLICATION_NOT_EXIST: "APPLICATION_NOT_EXIST",
+    /**
+     * A post-paid Partner account is suspended for an overdue invoice. Every
+     * application of the account gets this, uncharged, until it is paid.
+     */
+    ACCOUNT_SUSPENDED: "ACCOUNT_SUSPENDED",
+    PARAMETER_ERROR: "PARAMETER_ERROR",
     CREDIT_INSUFFICIENT: "CREDIT_INSUFFICIENT",
     /** @deprecated API version `2025-02-07` name of {@link ErrorCode.CREDIT_INSUFFICIENT}. */
     CREDIT_INSUFFIENCT: "CREDIT_INSUFFIENCT",
+    /** A post-paid Partner account has used up its credit limit. Not charged. */
+    CREDIT_LIMIT_REACHED: "CREDIT_LIMIT_REACHED",
     FILE_REQUIRED: "FILE_REQUIRED",
     FILE_TOO_LARGE: "FILE_TOO_LARGE",
     FILE_NOT_SUPPORTED: "FILE_NOT_SUPPORTED",
@@ -32,6 +41,26 @@ export const ErrorCode = {
     /** @deprecated API version `2025-02-07` name of {@link ErrorCode.SLIP_PENDING}. */
     SLIP_BBL_PENDING: "SLIP_BBL_PENDING",
     TRANSACTION_NOT_EXIST: "TRANSACTION_NOT_EXIST",
+    /** QR CLONE: no QR code was found in the image. */
+    QR_NOT_FOUND: "QR_NOT_FOUND",
+    /** QR CLONE: the QR code is not a Thai QR Payment (PromptPay) code. */
+    QR_NOT_THAI_PAYMENT: "QR_NOT_THAI_PAYMENT",
+    /** QR CLONE: the shop's QR code already has an amount in it. */
+    QR_AMOUNT_LOCKED: "QR_AMOUNT_LOCKED",
+    /** QR CLONE: the QR code's CRC does not match; it is damaged or was edited. */
+    QR_CRC_INVALID: "QR_CRC_INVALID",
+    /**
+     * The account's free QR codes for today are used up. `details` has
+     * `limit` and `reset_at` (midnight, Thai time); topping up lifts the cap.
+     */
+    QR_FREE_LIMIT_REACHED: "QR_FREE_LIMIT_REACHED",
+    /** `disableQrLink`: no link with this ID belongs to the application. */
+    QR_NOT_EXIST: "QR_NOT_EXIST",
+    /**
+     * Too many QR requests this minute. The SDK retries after
+     * {@link Slip2SureError.retryAfter} seconds; this arrives once retries run out.
+     */
+    RATE_LIMITED: "RATE_LIMITED",
     SERVER_ERROR: "SERVER_ERROR",
     SERVICE_ERROR: "SERVICE_ERROR",
     SERVICE_TIMEOUT: "SERVICE_TIMEOUT",
