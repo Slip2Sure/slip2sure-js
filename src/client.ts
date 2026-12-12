@@ -13,9 +13,15 @@ import {
     ISlip2SureApplication,
     ISlip2SureApplicationInput,
 } from "./interface/response/application.interface.js";
+import {
+    IQrGenerateInput,
+    ISlip2SureQr,
+    ISlip2SureQrDisabled,
+    ISlip2SureQrPng,
+} from "./interface/response/qr.interface.js";
 
 /** This SDK's version, reported in the User-Agent header. */
-export const VERSION = "2.2.0";
+export const VERSION = "2.3.0";
 
 /**
  * The API version this SDK is written for, sent as `x-api-version` on every
@@ -46,6 +52,7 @@ const RETRYABLE_STATUS = new Set([408, 429, 502, 503, 504]);
 type AuthMode = "api-key" | "user-token";
 
 const MANAGEMENT_PATH = "/management/application";
+const QR_PATH = "/qr/v1";
 
 /**
  * The `data:image/png;base64,` preamble browsers prepend, which the API does
@@ -106,6 +113,14 @@ interface RequestSpec {
     retryable?: boolean;
     /** Permits a success response with no body, as DELETE returns on 204. */
     allowEmptyBody?: boolean;
+    /** Returns a success body as bytes rather than parsing it as JSON. */
+    binary?: boolean;
+}
+
+/** A successful response: its parsed body and its headers. */
+interface Sent<T> {
+    data: T;
+    headers: Headers;
 }
 
 /** Per-call configuration. */
@@ -114,6 +129,18 @@ export interface RequestOptions {
     signal?: AbortSignal;
     /** Overrides the client's timeout for this call only. */
     timeout?: number;
+}
+
+/** Per-call configuration of the auto-detect `scanSlip*` methods. */
+export interface SlipScanOptions extends RequestOptions {
+    /**
+     * TrueMoney slips only: whether the API reads the sender's and
+     * recipient's names off the image (`account_from_name` /
+     * `account_to_name`). The API defaults to `true`; pass `false` when the
+     * names are not needed, for a faster answer. Bank slips ignore it, and
+     * `scanSlipByPayload` has no image to read them from.
+     */
+    includeNames?: boolean;
 }
 
 /**
@@ -267,9 +294,13 @@ export default class Slip2SureAPI {
      */
     async scanSlipByFile(
         image: ImageInput,
-        options: RequestOptions = {},
+        options: SlipScanOptions = {},
     ): Promise<ISlip2SureSlip> {
-        return this.scanImage("/slip/v1/verifyByFile", image, options);
+        const fields =
+            options.includeNames === undefined
+                ? undefined
+                : { include_names: String(options.includeNames) };
+        return this.scanImage("/slip/v1/verifyByFile", image, options, fields);
     }
 
     /**
@@ -279,7 +310,7 @@ export default class Slip2SureAPI {
      */
     async scanSlipByBase64(
         encoded: string,
-        options: RequestOptions = {},
+        options: SlipScanOptions = {},
     ): Promise<ISlip2SureSlip> {
         const payload = encoded.trim().replace(DATA_URL_PREFIX, "").trim();
         if (!payload) {
@@ -288,7 +319,11 @@ export default class Slip2SureAPI {
                 "base64 image is empty",
             );
         }
-        return this.scanPayload("/slip/v1/verifyByBase64", payload, options);
+        const extra =
+            options.includeNames === undefined
+                ? undefined
+                : { include_names: options.includeNames };
+        return this.scanPayload("/slip/v1/verifyByBase64", payload, options, extra);
     }
 
     /**
@@ -298,10 +333,101 @@ export default class Slip2SureAPI {
      */
     async scanSlipByImage(
         image: ImageInput,
-        options: RequestOptions = {},
+        options: SlipScanOptions = {},
     ): Promise<ISlip2SureSlip> {
         const bytes = this.validateImage(image);
         return this.scanSlipByBase64(encodeBase64(bytes), options);
+    }
+
+    // --- Receiving QR codes ---------------------------------------------
+    //
+    // Generating a QR code costs no credit. Accounts with credit left, a
+    // top-up in the last 30 days, or a post-paid plan are unlimited; others
+    // get 100 free QR codes a day (`QR_FREE_LIMIT_REACHED` once used up).
+    // Each application may call these 120 times a minute, 20 for a CLONE
+    // sent as an image (`RATE_LIMITED`).
+
+    /**
+     * Creates a Thai QR Payment code to receive money, optionally with the
+     * amount filled in.
+     *
+     * With `output: "url"` the image is stored and `url` is a permanent link
+     * to it, which {@link disableQrLink} closes. That variant is never retried
+     * automatically, since a retried gateway error could leave a second live
+     * link the caller never learns about.
+     */
+    async generateQr(
+        input: IQrGenerateInput,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureQr> {
+        const { data, headers } = await this.send<ISlip2SureQr>(
+            {
+                method: "POST",
+                path: `${QR_PATH}/generate`,
+                body: this.qrBody(input, input.output),
+                contentType: "application/json",
+                retryable: input.output !== "url",
+            },
+            options,
+        );
+        const remaining = freeRemaining(headers);
+        return remaining === undefined ? data : { ...data, free_remaining: remaining };
+    }
+
+    /**
+     * Creates a receiving QR code as a PNG file. Takes the same input as
+     * {@link generateQr}, without `output`.
+     */
+    async generateQrPng(
+        input: Omit<IQrGenerateInput, "output">,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureQrPng> {
+        const { data, headers } = await this.send<Uint8Array>(
+            {
+                method: "POST",
+                path: `${QR_PATH}/generate`,
+                body: this.qrBody(input, "png"),
+                contentType: "application/json",
+                retryable: true,
+                binary: true,
+            },
+            options,
+        );
+        const result: ISlip2SureQrPng = {
+            png: data,
+            payload: headers.get("x-qr-payload") ?? "",
+        };
+        const remaining = freeRemaining(headers);
+        if (remaining !== undefined) result.free_remaining = remaining;
+        return result;
+    }
+
+    /**
+     * Closes a link made by `generateQr` with `output: "url"`. The image is
+     * deleted and the link shows a "QR disabled" picture from then on; it
+     * cannot be reopened. Closing a closed link again succeeds.
+     */
+    async disableQrLink(
+        id: string,
+        options: RequestOptions = {},
+    ): Promise<ISlip2SureQrDisabled> {
+        if (!id) {
+            throw new Slip2SureError(ErrorCode.VALIDATE_ERROR, "QR link ID is empty");
+        }
+        if (id.includes("/")) {
+            throw new Slip2SureError(
+                ErrorCode.VALIDATE_ERROR,
+                "QR link ID must not contain '/'",
+            );
+        }
+        return this.request<ISlip2SureQrDisabled>(
+            {
+                method: "DELETE",
+                path: `${QR_PATH}/${encodeURIComponent(id)}`,
+                retryable: true,
+            },
+            options,
+        );
     }
 
     // --- Transactions -------------------------------------------------
@@ -503,11 +629,32 @@ export default class Slip2SureAPI {
         return bytes;
     }
 
-    /** Uploads an image to a verification endpoint. */
+    /** Serialises a QR generation body, base64 encoding a CLONE image given as bytes. */
+    private qrBody(input: IQrGenerateInput, output: string | undefined): () => string {
+        if (!input?.type) {
+            throw new Slip2SureError(ErrorCode.VALIDATE_ERROR, "QR type is empty");
+        }
+        const data: Record<string, unknown> = { ...(input.data ?? {}) };
+        if (data.image !== undefined && typeof data.image !== "string") {
+            const bytes = this.validateImage(data.image as ImageInput);
+            data.image = `data:${detectImage(bytes)!.mime};base64,${encodeBase64(bytes)}`;
+        }
+        const body = JSON.stringify({
+            type: input.type,
+            data,
+            ...(input.amount !== undefined ? { amount: input.amount } : {}),
+            ...(output !== undefined ? { output } : {}),
+            ...(input.size !== undefined ? { size: input.size } : {}),
+        });
+        return () => body;
+    }
+
+    /** Uploads an image to a verification endpoint, with any extra form fields. */
     private async scanImage<T>(
         path: string,
         image: ImageInput,
         options: RequestOptions,
+        fields?: Record<string, string>,
     ): Promise<T> {
         const bytes = this.validateImage(image);
         const detected = detectImage(bytes)!;
@@ -525,6 +672,9 @@ export default class Slip2SureAPI {
                         new Blob([bytes], { type: detected.mime }),
                         `${randomFilename()}.${detected.ext}`,
                     );
+                    for (const [name, value] of Object.entries(fields ?? {})) {
+                        form.append(name, value);
+                    }
                     return form;
                 },
                 retryable: true,
@@ -533,13 +683,14 @@ export default class Slip2SureAPI {
         );
     }
 
-    /** Posts a JSON `{ payload }` body to a verification endpoint. */
+    /** Posts a JSON `{ payload }` body, with any extra fields, to a verification endpoint. */
     private async scanPayload<T>(
         path: string,
         payload: string,
         options: RequestOptions,
+        extra?: Record<string, unknown>,
     ): Promise<T> {
-        const body = JSON.stringify({ payload });
+        const body = JSON.stringify({ payload, ...extra });
         return this.request<T>(
             {
                 method: "POST",
@@ -554,6 +705,11 @@ export default class Slip2SureAPI {
 
     /** Sends a request, retrying transient failures, and parses its JSON. */
     private async request<T>(spec: RequestSpec, options: RequestOptions): Promise<T> {
+        return (await this.send<T>(spec, options)).data;
+    }
+
+    /** Like {@link request}, also returning the response headers. */
+    private async send<T>(spec: RequestSpec, options: RequestOptions): Promise<Sent<T>> {
         this.checkAuth(spec.auth ?? "api-key");
 
         const query = spec.query?.toString();
@@ -580,7 +736,7 @@ export default class Slip2SureAPI {
 
             const isLast = attempt === maxRetries;
             const headers: Record<string, string> = {
-                Accept: "application/json",
+                Accept: spec.binary ? "image/png, application/json" : "application/json",
                 "User-Agent": `slip2sure-js/${VERSION}`,
                 "x-api-version": this.apiVersion,
             };
@@ -595,6 +751,7 @@ export default class Slip2SureAPI {
 
             let response: Response;
             let raw: string;
+            let bytes: Uint8Array | undefined;
             try {
                 response = await this.fetchImpl(url, {
                     method: spec.method,
@@ -602,7 +759,12 @@ export default class Slip2SureAPI {
                     headers,
                     signal,
                 });
-                raw = await response.text();
+                if (spec.binary && response.ok) {
+                    bytes = new Uint8Array(await response.arrayBuffer());
+                    raw = "";
+                } else {
+                    raw = await response.text();
+                }
             } catch (cause) {
                 // A caller-initiated abort is their decision, never something
                 // to retry around.
@@ -627,10 +789,13 @@ export default class Slip2SureAPI {
                 continue;
             }
 
-            if (spec.allowEmptyBody && raw.trim() === "") return null as T;
+            if (bytes) return { data: bytes as T, headers: response.headers };
+            if (spec.allowEmptyBody && raw.trim() === "") {
+                return { data: null as T, headers: response.headers };
+            }
 
             try {
-                return JSON.parse(raw) as T;
+                return { data: JSON.parse(raw) as T, headers: response.headers };
             } catch {
                 throw new Slip2SureError(
                     ErrorCode.UNKNOWN_ERROR,
@@ -705,6 +870,12 @@ function applicationBody(input: ISlip2SureApplicationInput): () => string {
         ...(input.api_version ? { api_version: input.api_version } : {}),
     });
     return () => body;
+}
+
+/** Reads the `x-qr-free-remaining` header, absent for accounts without a daily quota. */
+function freeRemaining(headers: Headers): number | undefined {
+    const value = headers.get("x-qr-free-remaining")?.trim();
+    return value && /^\d+$/.test(value) ? Number(value) : undefined;
 }
 
 /** Renders a filter timestamp as ISO 8601. */

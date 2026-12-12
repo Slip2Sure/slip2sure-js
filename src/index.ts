@@ -14,7 +14,13 @@ export {
     DEFAULT_MAX_RETRIES,
     DEFAULT_RETRY_BACKOFF,
 } from "./client.js";
-export type { Slip2SureOptions, RequestOptions, FetchLike, Slip2SureBody } from "./client.js";
+export type {
+    Slip2SureOptions,
+    RequestOptions,
+    SlipScanOptions,
+    FetchLike,
+    Slip2SureBody,
+} from "./client.js";
 
 export { default as Slip2SureError, ErrorCode, canonicalCode } from "./exception/slip2sure.exception.js";
 export type { ErrorCodeValue, ErrorResponseInfo } from "./exception/slip2sure.exception.js";
@@ -23,6 +29,7 @@ export type { ImageInput, DetectedImage } from "./internal/image.js";
 
 export { SlipType, TransactionStatus } from "./interface/response/transaction.interface.js";
 export { SlipKind } from "./interface/response/slip.interface.js";
+export { QrType, QrKind, QrOutput } from "./interface/response/qr.interface.js";
 
 export type { ISlip2SureResponse, ISlip2SureCredit } from "./interface/response.interface.js";
 export type {
@@ -59,3 +66,13 @@ export type {
     ISlip2SureDetectedTruemoneySlip,
     SlipKindValue,
 } from "./interface/response/slip.interface.js";
+export type {
+    IQrData,
+    IQrGenerateInput,
+    ISlip2SureQr,
+    ISlip2SureQrPng,
+    ISlip2SureQrDisabled,
+    QrTypeValue,
+    QrKindValue,
+    QrOutputValue,
+} from "./interface/response/qr.interface.js";

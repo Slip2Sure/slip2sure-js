@@ -81,6 +81,11 @@ if (result.kind === SlipKind.BANK) {
 
 A QR code that is neither type is rejected with `ErrorCode.SLIP_INVALID`.
 
+For a TrueMoney slip sent as an image, the API reads both parties' names off
+it. Pass `{ includeNames: false }` to `scanSlipByFile`, `scanSlipByBase64` or
+`scanSlipByImage` to skip that for a faster answer; `account_from_name` and
+`account_to_name` are then `null`. Bank slips ignore the option.
+
 The default export is still the client class, so `import Slip2SureAPI from
 "slip2sure-js"` keeps working.
 
@@ -101,6 +106,9 @@ The default export is still the client class, so `import Slip2SureAPI from
 | `scanSlipByBase64(encoded, opts?)` | `POST /slip/v1/verifyByBase64` (auto-detect) |
 | `scanSlipByImage(image, opts?)` | same, base64 encoding the image for you |
 | `getAllTransactions(params?, opts?)` | `GET /transaction/getAllTransactions` |
+| `generateQr(input, opts?)` | `POST /qr/v1/generate` |
+| `generateQrPng(input, opts?)` | same, returning the PNG file |
+| `disableQrLink(id, opts?)` | `DELETE /qr/v1/:id` |
 
 ### Account and management — needs the User API Token
 
@@ -130,6 +138,54 @@ const client = new Slip2SureAPI("YOUR_API_KEY", {
 ```ts
 const result = await client.scanBankSlipByFile(fs.readFileSync("FILE_PATH"))
 ```
+
+### Receiving QR codes
+
+Generate a Thai QR Payment code for a customer to pay, optionally with the
+amount filled in. It costs no credit: accounts with credit left, a top-up in
+the last 30 days, or a post-paid plan are unlimited, and other accounts get 100
+free a day.
+
+```ts
+import { QrOutput, QrType } from "slip2sure-js"
+
+// PromptPay to a phone number, with the image as a data URL
+const qr = await client.generateQr({
+    type: QrType.PROMPTPAY,
+    data: { phone: "0812345678" },  // or national_id / ewallet_id
+    amount: 150,
+    output: QrOutput.BASE64,
+})
+console.log(qr.payload, qr.image, qr.free_remaining)
+
+// A shop's existing QR code (as text, or a picture of it) with the amount added
+const clone = await client.generateQr({
+    type: QrType.CLONE,
+    data: { image: fs.readFileSync("shop-qr.jpg") },  // or { payload: "000201..." }
+    amount: "150.00",
+})
+
+// A permanent link for <img src>, closed later with disableQrLink
+const link = await client.generateQr({
+    type: QrType.TRUEMONEY,
+    data: { phone: "0812345678", message: "Order #42" },
+    output: QrOutput.URL,
+})
+await client.disableQrLink(link.id!)
+
+// The image as a PNG file
+const { png, payload } = await client.generateQrPng({
+    type: QrType.KSHOP,
+    data: { shop_id: "KB000000000001" },
+    size: 512,
+})
+fs.writeFileSync("qr.png", png)
+```
+
+`QrType` also has `BILLER`, `MAE_MANEE` and `TUNGNGERN`; see the
+[API reference](https://docs.slip2sure.com/api/generate-qr) for which `data`
+fields each takes. `output: QrOutput.URL` is never retried automatically, so a
+gateway error cannot leave a second live link behind.
 
 ### Transaction history
 
@@ -248,6 +304,14 @@ API version `2026-12-08` renamed two codes: `SLIP_BBL_PENDING` → `SLIP_PENDING
 and `CREDIT_INSUFFIENCT` → `CREDIT_INSUFFICIENT`. `error.is()` matches either
 name, so `error.is(ErrorCode.SLIP_PENDING)` also catches the old one; a
 `switch` on `error.code` sees the name the API sent.
+
+Post-paid Partner accounts can get `ACCOUNT_SUSPENDED` (an invoice is
+overdue) or `CREDIT_LIMIT_REACHED` (the credit limit is used up); neither is
+charged. Generating QR codes can fail with `QR_FREE_LIMIT_REACHED` (today's
+free quota is used up; `error.details` has `limit` and `reset_at`),
+`RATE_LIMITED` (once the SDK's own retries run out; wait `error.retryAfter`
+seconds), or, for `CLONE`, `QR_NOT_FOUND`, `QR_NOT_THAI_PAYMENT`,
+`QR_AMOUNT_LOCKED` and `QR_CRC_INVALID`.
 
 `SLIP_PENDING` (HTTP 404) is worth handling on its own: the bank or TrueMoney
 has not confirmed the transfer yet, and the same slip succeeds on a later
