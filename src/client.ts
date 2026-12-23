@@ -1,5 +1,5 @@
 import Slip2SureError, { ErrorCode, errorFromBody, bodyExcerpt } from "./exception/slip2sure.exception.js";
-import { detectImage, toBytes, type ImageInput } from "./internal/image.js";
+import { detectImage, toBytes, toDataUrl, type ImageInput } from "./internal/image.js";
 import { ISlip2SureTruemoney } from "./interface/response/truemoney.interface.js";
 import { ISlip2SureBankslip } from "./interface/response/bankslip.interface.js";
 import { ISlip2SureSlip } from "./interface/response/slip.interface.js";
@@ -60,12 +60,6 @@ type AuthMode = "api-key" | "user-token";
 
 const MANAGEMENT_PATH = "/management/application";
 const QR_PATH = "/qr/v1";
-
-/**
- * The `data:image/png;base64,` preamble browsers prepend, which the API does
- * not accept.
- */
-const DATA_URL_PREFIX = /^data:[^;,]*(;[^;,]*)*,/;
 
 /** Request bodies this SDK sends. */
 export type Slip2SureBody = FormData | string;
@@ -259,14 +253,14 @@ export default class Slip2SureAPI {
     /**
      * Verifies a bank slip from a base64 encoded image.
      *
-     * A `data:image/png;base64,` prefix is stripped if present, since the API
-     * expects the bare encoding.
+     * With or without a `data:image/png;base64,` prefix; the API needs one, so
+     * it is added when missing.
      */
     async scanBankSlipByBase64(
         encoded: string,
         options: VerifyOptions = {},
     ): Promise<ISlip2SureBankslip> {
-        const payload = encoded.trim().replace(DATA_URL_PREFIX, "").trim();
+        const payload = toDataUrl(encoded);
         if (!payload) {
             throw new Slip2SureError(
                 ErrorCode.VALIDATE_ERROR,
@@ -323,13 +317,14 @@ export default class Slip2SureAPI {
     /**
      * Verifies a bank or TrueMoney slip from a base64 encoded image.
      *
-     * A `data:image/png;base64,` prefix is stripped if present.
+     * With or without a `data:image/png;base64,` prefix; the API needs one, so
+     * it is added when missing.
      */
     async scanSlipByBase64(
         encoded: string,
         options: SlipScanOptions = {},
     ): Promise<ISlip2SureSlip> {
-        const payload = encoded.trim().replace(DATA_URL_PREFIX, "").trim();
+        const payload = toDataUrl(encoded);
         if (!payload) {
             throw new Slip2SureError(
                 ErrorCode.VALIDATE_ERROR,

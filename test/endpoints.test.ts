@@ -239,16 +239,33 @@ describe("bank slip variants", () => {
         assert.equal(result.info.sender.account.type, "BANKAC");
     });
 
-    it("sends base64 and strips a data URL prefix", async () => {
+    it("sends base64 as the data URL the API requires", async () => {
         const { url, seen } = await serve((_req, res) => json(res, 200, BANK_OK));
         const api = client(url);
 
-        await api.scanBankSlipByBase64("QUJD");
-        assert.equal(seen.path, "/bank/v0/verifyByBase64");
-        assert.deepEqual(JSON.parse(seen.body ?? "{}"), { payload: "QUJD" });
+        const png = PNG.toString("base64");
+        const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString("base64");
+        for (const [encoded, payload] of [
+            [png, `data:image/png;base64,${png}`],
+            [jpeg, `data:image/jpeg;base64,${jpeg}`],
+            [`data:image/png;base64,${png}`, `data:image/png;base64,${png}`],
+            // The image decides, not a wrong or useless label.
+            [`data:image/png;base64,${jpeg}`, `data:image/jpeg;base64,${jpeg}`],
+            [`data:application/octet-stream;base64,${png}`, `data:image/png;base64,${png}`],
+            ["data:image/webp;base64,QUJD", "data:image/webp;base64,QUJD"],
+            ["QUJD", "data:image/jpeg;base64,QUJD"],
+            // The API refuses line breaks inside the encoding.
+            [` ${png.slice(0, 20)}\r\n${png.slice(20)}\n`, `data:image/png;base64,${png}`],
+        ]) {
+            await api.scanBankSlipByBase64(encoded);
+            assert.equal(seen.path, "/bank/v0/verifyByBase64");
+            assert.deepEqual(JSON.parse(seen.body ?? "{}"), { payload });
+        }
 
-        await api.scanBankSlipByBase64("data:image/png;base64,QUJD");
-        assert.deepEqual(JSON.parse(seen.body ?? "{}"), { payload: "QUJD" });
+        await assert.rejects(
+            () => api.scanBankSlipByBase64("data:image/png;base64,"),
+            (error: Slip2SureError) => error.code === ErrorCode.VALIDATE_ERROR,
+        );
 
         await assert.rejects(
             () => api.scanBankSlipByBase64("   "),
@@ -262,8 +279,7 @@ describe("bank slip variants", () => {
 
         await api.scanBankSlipByImage(PNG);
         const sent = JSON.parse(seen.body ?? "{}").payload as string;
-        assert.ok(sent.startsWith("iVBORw0KGgo"), sent.slice(0, 20));
-        assert.equal(sent, PNG.toString("base64"));
+        assert.equal(sent, `data:image/png;base64,${PNG.toString("base64")}`);
 
         await assert.rejects(
             () => api.scanBankSlipByImage(Buffer.from("%PDF-1.4 not an image")),
@@ -523,17 +539,22 @@ describe("auto-detect slip", () => {
         assert.equal(result.info.account_from_name, "นายสหกิจ สม***");
     });
 
-    it("sends base64, strips a data URL prefix and encodes images", async () => {
+    it("sends base64 and images as data URLs", async () => {
         const { url, seen } = await serve((_req, res) => json(res, 200, DETECTED_BANK));
         const api = client(url);
 
         await api.scanSlipByBase64("data:image/jpeg;base64,QUJD");
         assert.equal(seen.path, "/slip/v1/verifyByBase64");
-        assert.deepEqual(JSON.parse(seen.body ?? "{}"), { payload: "QUJD" });
+        assert.deepEqual(JSON.parse(seen.body ?? "{}"), {
+            payload: "data:image/jpeg;base64,QUJD",
+        });
 
         await api.scanSlipByImage(PNG);
         assert.equal(seen.path, "/slip/v1/verifyByBase64");
-        assert.equal(JSON.parse(seen.body ?? "{}").payload, PNG.toString("base64"));
+        assert.equal(
+            JSON.parse(seen.body ?? "{}").payload,
+            `data:image/png;base64,${PNG.toString("base64")}`,
+        );
     });
 
     it("rejects empty input before calling the API", async () => {
@@ -571,7 +592,7 @@ describe("include_names", () => {
         assert.doesNotMatch(seen.body ?? "", /include_names/);
 
         await api.scanSlipByBase64("QUJD");
-        assert.deepEqual(JSON.parse(seen.body ?? "{}"), { payload: "QUJD" });
+        assert.deepEqual(JSON.parse(seen.body ?? "{}"), { payload: "data:image/jpeg;base64,QUJD" });
     });
 
     it("is sent as a form field and as a JSON boolean", async () => {
@@ -583,7 +604,7 @@ describe("include_names", () => {
 
         await api.scanSlipByBase64("QUJD", { includeNames: false });
         assert.deepEqual(JSON.parse(seen.body ?? "{}"), {
-            payload: "QUJD",
+            payload: "data:image/jpeg;base64,QUJD",
             include_names: false,
         });
 

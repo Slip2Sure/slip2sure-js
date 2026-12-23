@@ -33,3 +33,27 @@ export function detectImage(bytes: Uint8Array): DetectedImage | null {
     }
     return null;
 }
+
+/** A data URL's `data:image/png;base64,` preamble; group 1 is its type. */
+const DATA_URL_PREFIX = /^data:([^;,]*)(?:;[^;,]*)*,/;
+
+/**
+ * Writes a base64 image as the `data:image/<type>;base64,` URL the API
+ * requires, whether or not `encoded` already is one. Returns null when there is
+ * no image in it.
+ *
+ * The type is read from the image itself, since callers often label a JPEG as
+ * PNG; an unrecognised image keeps the type it came with, for the API to judge.
+ */
+export function toDataUrl(encoded: string): string | null {
+    const trimmed = encoded.trim();
+    const prefix = DATA_URL_PREFIX.exec(trimmed);
+    // Encoders that wrap lines are common, and the API refuses the line breaks.
+    const data = trimmed.slice(prefix?.[0].length ?? 0).replace(/\s+/g, "");
+    if (!data) return null;
+
+    let mime = prefix?.[1]?.startsWith("image/") ? prefix[1] : "image/jpeg";
+    if (data.startsWith("iVBORw0KGgo")) mime = "image/png";
+    else if (data.startsWith("/9j/")) mime = "image/jpeg";
+    return `data:${mime};base64,${data}`;
+}
