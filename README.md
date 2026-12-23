@@ -14,23 +14,27 @@ For the full API documentation, see:
 
 ## Install
 ```sh
-npm i slip2sure-js
-yarn add slip2sure-js
-pnpm add slip2sure-js
+npm i slip2sure
+yarn add slip2sure
+pnpm add slip2sure
 ```
+
+Until 2.3.0 this package was called `slip2sure-js`. That name still works: from
+2.4.0 it only re-exports this one. To move, install `slip2sure` and change the
+import; nothing else is different.
 
 Requires Node 18 or newer. The package has no runtime dependencies, ships its
 own TypeScript declarations, and works from both ES modules and CommonJS:
 
 ```js
-import { Slip2SureAPI } from "slip2sure-js"      // ESM
-const { Slip2SureAPI } = require("slip2sure-js")  // CommonJS
+import { Slip2SureAPI } from "slip2sure"      // ESM
+const { Slip2SureAPI } = require("slip2sure")  // CommonJS
 ```
 
 ## Example
 ### Truemoney
 ```js
-import { Slip2SureAPI } from "slip2sure-js"
+import { Slip2SureAPI } from "slip2sure"
 import fs from "fs"
 
 async function main() {
@@ -48,7 +52,7 @@ main()
 
 ### Bank Slip
 ```js
-import { Slip2SureAPI } from "slip2sure-js"
+import { Slip2SureAPI } from "slip2sure"
 
 async function main() {
     const client = new Slip2SureAPI("YOUR_API_KEY")
@@ -66,7 +70,7 @@ API read the QR code and tell you. `kind` says which it found and narrows
 `info` to that slip's shape; credit is charged for the detected type.
 
 ```ts
-import { Slip2SureAPI, SlipKind } from "slip2sure-js"
+import { Slip2SureAPI, SlipKind } from "slip2sure"
 import fs from "fs"
 
 const client = new Slip2SureAPI("YOUR_API_KEY")
@@ -86,8 +90,40 @@ it. Pass `{ includeNames: false }` to `scanSlipByFile`, `scanSlipByBase64` or
 `scanSlipByImage` to skip that for a faster answer; `account_from_name` and
 `account_to_name` are then `null`. Bank slips ignore the option.
 
+### Check the amount, time, receiver and duplicates
+
+Pass `validate` to any `scan*` method (except `scanTruemoneySlipV1`) and the API
+compares the slip with your order:
+
+```ts
+const slip = await client.scanSlipByFile(image, {
+    validate: {
+        amount: order.total,          // or { op: "gte", value: 100 }
+        max_age: order.createdAt,     // a Date, or a number of minutes
+        receivers: [                  // any one may match
+            { account: "1234556780", bank: "KBANK" },
+            { promptpay: "0881112222" },
+        ],
+        check_duplicate: true,        // already verified by your application
+    },
+})
+
+if (!slip.validate_result?.passed) {
+    console.log(slip.validate_result?.failed)  // e.g. ["amount", "duplicate"]
+}
+```
+
+It only reports. A slip that does not pass is still returned and charged, so
+check `passed` yourself. Without `check_duplicate`, `passed: true` does not mean
+the slip is unused. Keep `transRef` / `transaction_id` with the order as well:
+two requests for the same slip at the same moment can both say it is new.
+
+A condition set to `undefined` (say, a missing `order.total`) is refused with
+`VALIDATE_ERROR` rather than skipped. When the API refuses one, `error.details.fields`
+says which. All conditions: [docs](https://docs.slip2sure.com/validate).
+
 The default export is still the client class, so `import Slip2SureAPI from
-"slip2sure-js"` keeps working.
+"slip2sure"` keeps working.
 
 ## Endpoints
 
@@ -95,7 +131,7 @@ The default export is still the client class, so `import Slip2SureAPI from
 
 | Method | API |
 | --- | --- |
-| `scanTruemoneySlip(image, opts?)` | `POST /truemoney/v2/verify` |
+| `scanTruemoneySlip(image, opts?)` | `POST /truemoney/v3/verifyByFile` |
 | `scanTruemoneySlipV1(image, opts?)` | `POST /truemoney/v1/verify` (deprecated) |
 | `scanBankSlipByPayload(payload, opts?)` | `POST /bank/v0/verifyByPayload` |
 | `scanBankSlipByFile(image, opts?)` | `POST /bank/v0/verifyByFile` |
@@ -147,7 +183,7 @@ the last 30 days, or a post-paid plan are unlimited, and other accounts get 100
 free a day.
 
 ```ts
-import { QrOutput, QrType } from "slip2sure-js"
+import { QrOutput, QrType } from "slip2sure"
 
 // PromptPay to a phone number, with the image as a data URL
 const qr = await client.generateQr({
@@ -190,7 +226,7 @@ gateway error cannot leave a second live link behind.
 ### Transaction history
 
 ```ts
-import { SlipType, TransactionStatus } from "slip2sure-js"
+import { SlipType, TransactionStatus } from "slip2sure"
 
 const page = await client.getAllTransactions({
     page: 0,
@@ -266,6 +302,12 @@ Only `408`, `429`, `502`, `503` and `504` are retried, along with connection
 errors. `500` is deliberately **not** retried: verification costs credit, and a
 request that failed after being processed could otherwise be billed twice.
 
+With `validate.check_duplicate`, only `429` and `503` are retried. After a
+connection error, `408`, `502` or `504` the slip may already have been verified,
+and a retry would report the customer's new slip as a duplicate. The call fails
+instead; if you send the slip again, `is_duplicate` can be `true` because of
+your own first attempt.
+
 `createApplication` and `rotateApplicationApiKey` are never retried at all,
 whatever the status: a retried gateway error could create a second application
 or rotate the key twice and discard the key the first attempt returned.
@@ -276,7 +318,7 @@ Every API failure is a `Slip2SureError` carrying `.code`, `.serverMessage` and
 `.statusCode`:
 
 ```ts
-import { Slip2SureAPI, Slip2SureError, ErrorCode } from "slip2sure-js"
+import { Slip2SureAPI, Slip2SureError, ErrorCode } from "slip2sure"
 
 try {
     const result = await client.scanBankSlipByPayload("YOUR_QR_CODE")
@@ -351,7 +393,7 @@ Interfaces and nested types are exported by name as well, so a response shape
 can be referenced directly:
 
 ```ts
-import type { ISlip2SureBankslip, ISlip2SureProxyType } from "slip2sure-js"
+import type { ISlip2SureBankslip, ISlip2SureProxyType } from "slip2sure"
 ```
 
 ## Tests

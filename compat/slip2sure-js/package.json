@@ -1,0 +1,46 @@
+{
+  "name": "slip2sure-js",
+  "version": "2.4.0",
+  "description": "Renamed to slip2sure. This package re-exports it.",
+  "license": "MIT",
+  "author": "Slip2Sure",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Slip2Sure/slip2sure-js.git",
+    "directory": "compat/slip2sure-js"
+  },
+  "homepage": "https://github.com/Slip2Sure/slip2sure-js#readme",
+  "main": "index.js",
+  "module": "index.mjs",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./index.d.mts",
+        "default": "./index.mjs"
+      },
+      "require": {
+        "types": "./index.d.ts",
+        "default": "./index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.mjs",
+    "index.d.ts",
+    "index.d.mts"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "dependencies": {
+    "slip2sure": "^2.4.0"
+  }
+}

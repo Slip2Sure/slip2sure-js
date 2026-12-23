@@ -17,6 +17,7 @@ export {
 export type {
     Slip2SureOptions,
     RequestOptions,
+    VerifyOptions,
     SlipScanOptions,
     FetchLike,
     Slip2SureBody,
@@ -30,6 +31,15 @@ export type { ImageInput, DetectedImage } from "./internal/image.js";
 export { SlipType, TransactionStatus } from "./interface/response/transaction.interface.js";
 export { SlipKind } from "./interface/response/slip.interface.js";
 export { QrType, QrKind, QrOutput } from "./interface/response/qr.interface.js";
+
+export { AmountOp, ValidateFailure } from "./interface/validate.interface.js";
+export type {
+    IValidateInput,
+    IValidateReceiver,
+    ISlip2SureValidateResult,
+    AmountOpValue,
+    ValidateFailureValue,
+} from "./interface/validate.interface.js";
 
 export type { ISlip2SureResponse, ISlip2SureCredit } from "./interface/response.interface.js";
 export type {

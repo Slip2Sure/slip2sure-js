@@ -194,11 +194,11 @@ const APP_OK = {
 };
 
 describe("truemoney versions", () => {
-    it("defaults to v2 and exposes the fields v1 lacks", async () => {
+    it("uses v3 and exposes the fields v1 lacks", async () => {
         const { url, seen } = await serve((_req, res) => json(res, 200, TRUEMONEY_V2_OK));
         const result = await client(url).scanTruemoneySlip(PNG);
 
-        assert.equal(seen.path, "/truemoney/v2/verify");
+        assert.equal(seen.path, "/truemoney/v3/verifyByFile");
         assert.equal(result.info.payload, "00441999");
         assert.equal(result.info.account_from_name, "นายสหกิจ สม***");
         assert.equal(result.info.account_to_name, "นายกรมยัก นาระ");
