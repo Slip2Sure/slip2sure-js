@@ -1,3 +1,5 @@
+import { ISlip2SureValidateResult } from "./validate.interface.js";
+
 /** Credit balance around a verification call. */
 export interface ISlip2SureCredit {
     /** Balance before this call was billed. */
@@ -16,4 +18,6 @@ export interface ISlip2SureResponse {
      * duplicate slips are detected.
      */
     is_exist: boolean;
+    /** The outcome of the call's `validate`; absent when it had none. */
+    validate_result?: ISlip2SureValidateResult;
 }

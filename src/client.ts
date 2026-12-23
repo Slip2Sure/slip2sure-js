@@ -19,9 +19,10 @@ import {
     ISlip2SureQrDisabled,
     ISlip2SureQrPng,
 } from "./interface/response/qr.interface.js";
+import { IValidateInput } from "./interface/validate.interface.js";
 
 /** This SDK's version, reported in the User-Agent header. */
-export const VERSION = "2.3.0";
+export const VERSION = "2.4.0";
 
 /**
  * The API version this SDK is written for, sent as `x-api-version` on every
@@ -47,6 +48,12 @@ const MAX_RETRY_BACKOFF = 10_000;
  * complete processing.
  */
 const RETRYABLE_STATUS = new Set([408, 429, 502, 503, 504]);
+
+/**
+ * The retryable statuses that can also mean the API did the work and only its
+ * answer was lost on the way back.
+ */
+const LOST_ANSWER_STATUS = new Set([408, 502, 504]);
 
 /** Which credential a request authenticates with. */
 type AuthMode = "api-key" | "user-token";
@@ -111,6 +118,11 @@ interface RequestSpec {
      * happen twice, such as creating an application or rotating a key.
      */
     retryable?: boolean;
+    /**
+     * Narrows `retryable` to failures where the request was certainly not
+     * processed, for calls whose answer changes when they are repeated.
+     */
+    noRetryIfLost?: boolean;
     /** Permits a success response with no body, as DELETE returns on 204. */
     allowEmptyBody?: boolean;
     /** Returns a success body as bytes rather than parsing it as JSON. */
@@ -131,8 +143,17 @@ export interface RequestOptions {
     timeout?: number;
 }
 
-/** Per-call configuration of the auto-detect `scanSlip*` methods. */
-export interface SlipScanOptions extends RequestOptions {
+/** Per-call configuration of the methods that verify a slip. */
+export interface VerifyOptions extends RequestOptions {
+    /**
+     * Conditions to compare with the slip; the outcome is in
+     * `validate_result`. https://docs.slip2sure.com/validate
+     */
+    validate?: IValidateInput;
+}
+
+/** Per-call configuration of `scanTruemoneySlip` and the auto-detect `scanSlip*` methods. */
+export interface SlipScanOptions extends VerifyOptions {
     /**
      * TrueMoney slips only: whether the API reads the sender's and
      * recipient's names off the image (`account_from_name` /
@@ -185,7 +206,7 @@ export default class Slip2SureAPI {
     // --- Slip verification -------------------------------------------
 
     /**
-     * Verifies a TrueMoney Wallet slip image against the v2 endpoint, which
+     * Verifies a TrueMoney Wallet slip image against the v3 endpoint, which
      * also returns the slip's payload and both parties' names.
      *
      * The image must be PNG or JPEG; its format is detected from its contents,
@@ -193,15 +214,15 @@ export default class Slip2SureAPI {
      */
     async scanTruemoneySlip(
         image: ImageInput,
-        options: RequestOptions = {},
+        options: SlipScanOptions = {},
     ): Promise<ISlip2SureTruemoney> {
-        return this.scanImage("/truemoney/v2/verify", image, options);
+        return this.scanImage("/truemoney/v3/verifyByFile", image, options);
     }
 
     /**
      * Verifies a TrueMoney Wallet slip image against the v1 endpoint.
      *
-     * @deprecated Use {@link scanTruemoneySlip}, which calls v2. v1 omits
+     * @deprecated Use {@link scanTruemoneySlip}, which calls v3. v1 omits
      * `payload`, `account_from_name` and `account_to_name`.
      */
     async scanTruemoneySlipV1(
@@ -214,7 +235,7 @@ export default class Slip2SureAPI {
     /** Verifies a bank slip from the payload encoded in its QR code. */
     async scanBankSlipByPayload(
         payload: string,
-        options: RequestOptions = {},
+        options: VerifyOptions = {},
     ): Promise<ISlip2SureBankslip> {
         if (!payload) {
             throw new Slip2SureError(ErrorCode.VALIDATE_ERROR, "payload is empty");
@@ -230,7 +251,7 @@ export default class Slip2SureAPI {
      */
     async scanBankSlipByFile(
         image: ImageInput,
-        options: RequestOptions = {},
+        options: VerifyOptions = {},
     ): Promise<ISlip2SureBankslip> {
         return this.scanImage("/bank/v0/verifyByFile", image, options);
     }
@@ -243,7 +264,7 @@ export default class Slip2SureAPI {
      */
     async scanBankSlipByBase64(
         encoded: string,
-        options: RequestOptions = {},
+        options: VerifyOptions = {},
     ): Promise<ISlip2SureBankslip> {
         const payload = encoded.trim().replace(DATA_URL_PREFIX, "").trim();
         if (!payload) {
@@ -264,7 +285,7 @@ export default class Slip2SureAPI {
      */
     async scanBankSlipByImage(
         image: ImageInput,
-        options: RequestOptions = {},
+        options: VerifyOptions = {},
     ): Promise<ISlip2SureBankslip> {
         const bytes = this.validateImage(image);
         return this.scanBankSlipByBase64(encodeBase64(bytes), options);
@@ -279,7 +300,7 @@ export default class Slip2SureAPI {
     /** Verifies a bank or TrueMoney slip from the payload encoded in its QR code. */
     async scanSlipByPayload(
         payload: string,
-        options: RequestOptions = {},
+        options: VerifyOptions = {},
     ): Promise<ISlip2SureSlip> {
         if (!payload) {
             throw new Slip2SureError(ErrorCode.VALIDATE_ERROR, "payload is empty");
@@ -296,11 +317,7 @@ export default class Slip2SureAPI {
         image: ImageInput,
         options: SlipScanOptions = {},
     ): Promise<ISlip2SureSlip> {
-        const fields =
-            options.includeNames === undefined
-                ? undefined
-                : { include_names: String(options.includeNames) };
-        return this.scanImage("/slip/v1/verifyByFile", image, options, fields);
+        return this.scanImage("/slip/v1/verifyByFile", image, options);
     }
 
     /**
@@ -319,11 +336,7 @@ export default class Slip2SureAPI {
                 "base64 image is empty",
             );
         }
-        const extra =
-            options.includeNames === undefined
-                ? undefined
-                : { include_names: options.includeNames };
-        return this.scanPayload("/slip/v1/verifyByBase64", payload, options, extra);
+        return this.scanPayload("/slip/v1/verifyByBase64", payload, options);
     }
 
     /**
@@ -649,15 +662,15 @@ export default class Slip2SureAPI {
         return () => body;
     }
 
-    /** Uploads an image to a verification endpoint, with any extra form fields. */
+    /** Uploads an image to a verification endpoint, with the options it takes as form fields. */
     private async scanImage<T>(
         path: string,
         image: ImageInput,
-        options: RequestOptions,
-        fields?: Record<string, string>,
+        options: SlipScanOptions,
     ): Promise<T> {
         const bytes = this.validateImage(image);
         const detected = detectImage(bytes)!;
+        const validate = validateBody(options.validate);
 
         return this.request<T>(
             {
@@ -672,25 +685,31 @@ export default class Slip2SureAPI {
                         new Blob([bytes], { type: detected.mime }),
                         `${randomFilename()}.${detected.ext}`,
                     );
-                    for (const [name, value] of Object.entries(fields ?? {})) {
-                        form.append(name, value);
+                    if (options.includeNames !== undefined) {
+                        form.append("include_names", String(options.includeNames));
                     }
+                    if (validate) form.append("validate", JSON.stringify(validate));
                     return form;
                 },
                 retryable: true,
+                noRetryIfLost: options.validate?.check_duplicate === true,
             },
             options,
         );
     }
 
-    /** Posts a JSON `{ payload }` body, with any extra fields, to a verification endpoint. */
+    /** Posts a JSON `{ payload }` body, with the options it takes, to a verification endpoint. */
     private async scanPayload<T>(
         path: string,
         payload: string,
-        options: RequestOptions,
-        extra?: Record<string, unknown>,
+        options: SlipScanOptions,
     ): Promise<T> {
-        const body = JSON.stringify({ payload, ...extra });
+        // JSON.stringify leaves out the options that are undefined.
+        const body = JSON.stringify({
+            payload,
+            include_names: options.includeNames,
+            validate: validateBody(options.validate),
+        });
         return this.request<T>(
             {
                 method: "POST",
@@ -698,6 +717,7 @@ export default class Slip2SureAPI {
                 body: () => body,
                 contentType: "application/json",
                 retryable: true,
+                noRetryIfLost: options.validate?.check_duplicate === true,
             },
             options,
         );
@@ -774,7 +794,7 @@ export default class Slip2SureAPI {
                     ErrorCode.UNKNOWN_ERROR,
                     `request failed: ${describe(cause)}`,
                 );
-                if (isLast) throw error;
+                if (isLast || spec.noRetryIfLost) throw error;
                 lastError = error;
                 continue;
             } finally {
@@ -783,7 +803,10 @@ export default class Slip2SureAPI {
 
             if (!response.ok) {
                 const error = errorFromBody(raw, response.status, response.headers);
-                if (isLast || !RETRYABLE_STATUS.has(response.status)) throw error;
+                const retry =
+                    RETRYABLE_STATUS.has(response.status) &&
+                    !(spec.noRetryIfLost && LOST_ANSWER_STATUS.has(response.status));
+                if (isLast || !retry) throw error;
                 lastError = error;
                 retryAfter = parseRetryAfter(response.headers.get("Retry-After"));
                 continue;
@@ -845,6 +868,33 @@ export default class Slip2SureAPI {
         // not line up into a second thundering herd.
         return backoff / 2 + Math.random() * (backoff / 2);
     }
+}
+
+/** The conditions `validate` can hold. */
+const VALIDATE_CONDITIONS = ["amount", "max_age", "receivers", "check_duplicate"] as const;
+
+/**
+ * Turns `validate` into what the API takes.
+ *
+ * A condition set to undefined, such as a missing order total, would vanish
+ * from the JSON and the slip pass without it being checked, so it is refused.
+ * Everything else is the API's to judge (`VALIDATE_ERROR`, not charged).
+ */
+function validateBody(validate: IValidateInput | undefined): IValidateInput | undefined {
+    if (!validate) return undefined;
+    for (const name of VALIDATE_CONDITIONS) {
+        if (name in validate && validate[name] === undefined) {
+            throw new Slip2SureError(
+                ErrorCode.VALIDATE_ERROR,
+                `validate.${name} is undefined; leave it out if it should not be checked`,
+            );
+        }
+    }
+    if (!(validate.max_age instanceof Date)) return validate;
+    if (Number.isNaN(validate.max_age.getTime())) {
+        throw new Slip2SureError(ErrorCode.VALIDATE_ERROR, "validate.max_age is an invalid Date");
+    }
+    return { ...validate, max_age: validate.max_age.toISOString() };
 }
 
 /** Builds a management path, rejecting an empty or path-bearing ID. */
